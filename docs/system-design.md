@@ -168,8 +168,8 @@ sequenceDiagram
 - **Space** = the set of your devices. One `MasterKey` (32 B, XChaCha20-Poly1305) encrypts every clip payload and every event.
 - **Pairing (new device):** trusted device shows QR = `{invite_code, space_pubkey, relay_url}` → both run X25519 ECDH → derive shared secret → MasterKey transferred wrapped under that secret → new device gets a device token for the relay. No account, no email.
 - **Hosted account mode (optional):** account proves ownership for device management/billing; the MasterKey still comes from pairing — login ≠ decryption.
-- **Passphrase/KEK:** MasterKey is wrapped by a key derived via Argon2id from an optional passphrase, stored in the OS keychain/keystore (decentpaste's decentsecret pattern).
-- At rest: DB encrypted (SQLCipher or AES-GCM on blobs); FTS index stays local per device (it's derived data, re-buildable).
+- **Passphrase lock (implemented):** an optional passphrase wraps every secret in the OS keychain/keystore. `clipd_sync::lock` derives a KEK via Argon2id and stores a `lock-v1` verifier entry plus `PWS1`-sealed secret blobs (AAD-bound to the entry name). Enable/change/disable from Settings → Security or `clipd lock`; every process prompts at start while locked. No recovery — losing the passphrase means re-pairing devices.
+- At rest: DB encrypted with SQLite3 Multiple Ciphers (ChaCha20-Poly1305, [ADR 0002](adr/0002-local-db-encryption.md)); image files encrypted; FTS index stays local per device (it's derived data, re-buildable).
 
 ## 7. Platform matrix
 

@@ -3,6 +3,7 @@
 //! Only `show` prints a clip body in full. Everything else prints ids,
 //! kinds and a one-line preview; `watch` never prints clip content at all.
 
+mod lock;
 mod sync;
 
 use std::io::{Read, Write};
@@ -104,6 +105,11 @@ enum Command {
         #[arg(long, value_name = "EXE")]
         app: Option<String>,
     },
+    /// Passphrase-lock the local keys (status, enable, change, disable).
+    Lock {
+        #[command(subcommand)]
+        command: lock::LockCommand,
+    },
     /// Sync with your other devices (hub, pairing, devices).
     Sync {
         #[command(subcommand)]
@@ -137,6 +143,10 @@ fn run(cli: Cli) -> Result<()> {
     let data_dir = cli.data_dir.unwrap_or_else(default_data_dir);
     let config = PipelineConfig::with_defaults(data_dir)?;
     let ks = clipd_sync::default_keystore(&config.data_dir, &config.device_id);
+    if let Command::Lock { command } = &cli.command {
+        return lock::run(ks.as_ref(), command);
+    }
+    lock::ensure_unlocked(ks.as_ref())?;
     clipd_sync::unlock_data_dir(&config.data_dir, ks.as_ref())?;
     let pipeline = Pipeline::open(config)?;
     let store = pipeline.store();
@@ -258,6 +268,7 @@ fn run(cli: Cli) -> Result<()> {
             })?;
             print_outcome(&pipeline, &outcome);
         }
+        Command::Lock { .. } => unreachable!("handled before the pipeline opens"),
         Command::Sync { command } => {
             let data_dir = pipeline.config().data_dir.clone();
             drop(pipeline);

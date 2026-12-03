@@ -118,6 +118,11 @@ pub fn guard<T>(what: &str, f: impl FnOnce() -> anyhow::Result<T>) -> Result<T, 
 }
 
 impl AppState {
+    /// The shared core, for work that must happen off the UI thread.
+    pub fn core_arc(&self) -> Arc<Core> {
+        self.core.clone()
+    }
+
     #[cfg(desktop)]
     pub fn new(data_dir: PathBuf) -> AppState {
         AppState::with_core(Arc::new(Core::new(data_dir, None)))
@@ -247,6 +252,16 @@ impl Core {
             };
             Ok(Arc::new(Pipeline::open(cfg)?))
         })
+    }
+
+    /// The keystore secrets live in: the injected one (Android, tests) or
+    /// the platform default for this data dir.
+    pub fn keystore(&self) -> Result<Arc<dyn KeyStore>, String> {
+        if let Some(k) = &self.keystore {
+            return Ok(k.clone());
+        }
+        let id = clipd_sync::local_device_id(&self.data_dir).map_err(|e| format!("{e:#}"))?;
+        Ok(clipd_sync::default_keystore(&self.data_dir, &id))
     }
 
     /// Reopen the pipeline with new config (excluded apps / sensitive TTL).

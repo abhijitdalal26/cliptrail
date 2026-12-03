@@ -124,13 +124,11 @@ pub struct RelayDenied(pub String);
 
 /// This device's relay key, created on first use.
 pub fn device_key(keystore: &dyn KeyStore) -> Result<DeviceKey> {
-    if let Some(seed) = keystore.get(RELAY_KEY)? {
+    if let Some(seed) = crate::lock::ks_get(keystore, RELAY_KEY)? {
         return DeviceKey::from_seed(&seed).context("relay key in the key store is corrupt");
     }
     let key = DeviceKey::generate();
-    keystore
-        .set(RELAY_KEY, &key.seed())
-        .context("store the relay key")?;
+    crate::lock::ks_set(keystore, RELAY_KEY, &key.seed()).context("store the relay key")?;
     Ok(key)
 }
 
@@ -625,7 +623,7 @@ pub async fn leave_relays(data_dir: &Path, keystore: Arc<dyn KeyStore>) {
         Ok((
             rsid,
             engine.space.device_id.clone(),
-            keystore.get(RELAY_KEY)?,
+            crate::lock::ks_get(keystore.as_ref(), RELAY_KEY)?,
             urls,
         ))
     })

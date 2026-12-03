@@ -23,3 +23,5 @@ ctrlc.workspace = true
 clipd-sync = { workspace = true, features = ["hub", "os-keychain"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "io-std", "io-util"] }
 image.workspace = true
+# Hidden passphrase prompt for `clipd lock` and for unlocking at start.
+rpassword = "7"

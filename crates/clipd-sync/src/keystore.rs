@@ -229,23 +229,26 @@ const LOCAL_DBS: &[&str] = &[clipd_core::pipeline::DB_FILE, crate::engine::SYNC_
 /// a keychain that's unavailable can't lead to a second key and an
 /// unreadable history; that case is an error instead.
 pub fn unlock_data_dir(data_dir: &Path, ks: &dyn KeyStore) -> Result<()> {
-    let key = match ks.get(DB_KEY)? {
+    let key = match crate::lock::ks_get(ks, DB_KEY)? {
         Some(k) => k,
         // Created while the keychain was unavailable (see default_keystore).
-        None => match FileKeyStore::new(data_dir).get(DB_KEY)? {
-            Some(k) => k,
-            None => {
-                if clipd_core::dbkey::any_encrypted(data_dir, LOCAL_DBS) {
-                    anyhow::bail!(
-                        "your clip history is encrypted but its key isn't in {}",
-                        ks.describe()
-                    );
+        None => {
+            let file_ks = FileKeyStore::new(data_dir);
+            match crate::lock::ks_get(&file_ks, DB_KEY)? {
+                Some(k) => k,
+                None => {
+                    if clipd_core::dbkey::any_encrypted(data_dir, LOCAL_DBS) {
+                        anyhow::bail!(
+                            "your clip history is encrypted but its key isn't in {}",
+                            ks.describe()
+                        );
+                    }
+                    let k = crate::crypto::random_bytes::<32>();
+                    crate::lock::ks_set(ks, DB_KEY, &k).context("save the database key")?;
+                    k.to_vec()
                 }
-                let k = crate::crypto::random_bytes::<32>();
-                ks.set(DB_KEY, &k).context("save the database key")?;
-                k.to_vec()
             }
-        },
+        }
     };
     let key: clipd_core::dbkey::DbKey = key
         .as_slice()

@@ -698,6 +698,12 @@ async fn pair(
             return Err(ApiError(code, err.to_string()));
         }
     };
+    // Re-pairing an id that already has an active token rotates it — fine
+    // for a device retrying after a lost response, but worth a warn so a
+    // stolen offer being used to claim a live device id is visible.
+    if e.db.active_token(&dev.device_id)?.is_some() {
+        tracing::warn!(device = %dev.device_id, "pairing replaced an active device token");
+    }
     let sealed = e
         .keys
         .wrap

@@ -168,8 +168,8 @@ pub async fn pair(
     };
     let (master, token) = (result.master_key.clone(), result.token.clone());
     let backfilled = blocking(move || {
-        keystore.set(MASTER_KEY, master.as_bytes())?;
-        keystore.set(DEVICE_TOKEN, token.as_bytes())?;
+        crate::lock::ks_set(keystore.as_ref(), MASTER_KEY, master.as_bytes())?;
+        crate::lock::ks_set(keystore.as_ref(), DEVICE_TOKEN, token.as_bytes())?;
         let db = open_db(&dd)?;
         let pipeline = open_pipeline(&dd)?;
         db.set_i64("journal_cursor", pipeline.store().journal_head()?)?;
@@ -211,7 +211,7 @@ pub async fn unpair(data_dir: &Path, keystore: Arc<dyn KeyStore>) -> Result<bool
         if space.role != Role::Client {
             bail!("this device is the sync hub; turn sync off instead");
         }
-        let token = ks.get(DEVICE_TOKEN)?;
+        let token = crate::lock::ks_get(&*ks, DEVICE_TOKEN)?;
         Ok(Some((space, token)))
     })
     .await?;
@@ -296,9 +296,7 @@ pub fn start(cfg: ClientConfig) -> Result<ClientHandle> {
     if engine.role() != Role::Client {
         bail!("this data dir is not paired as a client");
     }
-    let token = cfg
-        .keystore
-        .get(DEVICE_TOKEN)?
+    let token = crate::lock::ks_get(&*cfg.keystore, DEVICE_TOKEN)?
         .context("device token missing from the key store; pair again")?;
     let token = SecretKey::from_slice(&token).context("device token is corrupt")?;
     let (stop_tx, stop_rx) = watch::channel(false);

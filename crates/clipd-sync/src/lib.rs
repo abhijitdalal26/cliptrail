@@ -24,6 +24,7 @@ pub mod envelope;
 #[cfg(feature = "hub")]
 pub mod hub;
 pub mod keystore;
+pub mod lock;
 pub mod pairing;
 pub mod relay;
 pub mod relay_link;
@@ -42,6 +43,10 @@ pub use engine::{MAX_FILE_FETCH_BYTES, SyncNotice};
 pub use hub::{HubConfig, HubHandle, OfferView};
 pub use keystore::{
     DB_KEY, FileKeyStore, KeyStore, MemoryKeyStore, default_keystore, unlock_data_dir,
+};
+pub use lock::{
+    LockState, change as lock_change, disable as lock_disable, enable as lock_enable,
+    state as lock_state, unlock as lock_unlock,
 };
 pub use relay_link::{RelayView, relay_add, relay_check, relay_remove};
 
@@ -179,7 +184,7 @@ pub fn status(data_dir: &Path, keystore: &dyn KeyStore) -> Result<SyncStatus> {
             st.hosts = space.hub_hosts.clone();
         }
     }
-    if keystore.get(MASTER_KEY)?.is_none() {
+    if lock::ks_get(keystore, MASTER_KEY)?.is_none() {
         st.last_error = Some("sync key missing from the key store".into());
     }
     Ok(st)
@@ -215,7 +220,7 @@ pub fn init_hub(data_dir: &Path, keystore: &dyn KeyStore, name: &str) -> Result<
     if let Some(s) = db.space()? {
         match s.role {
             Role::Hub => {
-                if keystore.get(MASTER_KEY)?.is_none() {
+                if lock::ks_get(keystore, MASTER_KEY)?.is_none() {
                     bail!("the sync key is missing from the key store; reset sync to start over");
                 }
                 return Ok(s);
@@ -229,9 +234,7 @@ pub fn init_hub(data_dir: &Path, keystore: &dyn KeyStore, name: &str) -> Result<
     let pipeline = open_pipeline(data_dir)?;
     let device_id = pipeline.config().device_id.clone();
     let master = SecretKey::generate();
-    keystore
-        .set(MASTER_KEY, master.as_bytes())
-        .context("store the sync key")?;
+    lock::ks_set(keystore, MASTER_KEY, master.as_bytes()).context("store the sync key")?;
     let name = if name.trim().is_empty() {
         default_device_name()
     } else {

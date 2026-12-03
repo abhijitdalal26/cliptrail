@@ -26,6 +26,13 @@ pub const SELF_TEST_CLIENT: &str = "cliptrail-self-test";
 pub fn serve(data_dir: &Path) -> Result<()> {
     let device_id = clipd_sync::local_device_id(data_dir)?;
     let ks = clipd_sync::default_keystore(data_dir, &device_id);
+    // No terminal to prompt on: a locked store needs CLIPTRAIL_PASSPHRASE.
+    if clipd_sync::lock::state(ks.as_ref())? == clipd_sync::lock::LockState::Locked {
+        let pass = std::env::var("CLIPTRAIL_PASSPHRASE").map_err(|_| {
+            anyhow::anyhow!("the key store is locked; set CLIPTRAIL_PASSPHRASE to unlock it")
+        })?;
+        clipd_sync::lock::unlock(ks.as_ref(), &pass)?;
+    }
     clipd_sync::unlock_data_dir(data_dir, ks.as_ref())?;
     let mut config = PipelineConfig::with_defaults(data_dir.to_path_buf())?;
     config.device_id = device_id.clone();
