@@ -115,8 +115,7 @@ impl Engine {
         let space = db
             .space()?
             .context("sync is not set up for this data dir")?;
-        let master = keystore
-            .get(MASTER_KEY)?
+        let master = crate::lock::ks_get(keystore, MASTER_KEY)?
             .context("the sync key is missing from the key store; reset sync and pair again")?;
         let master = SecretKey::from_slice(&master).context("sync key is corrupt")?;
         let pipeline = open_pipeline(data_dir)?;

@@ -45,6 +45,14 @@ export interface AiClient {
   config_path: string | null;
 }
 
+/** Passphrase-lock state of the local key store. */
+export interface LockView {
+  /** "off" | "locked" | "unlocked" */
+  state: string;
+  /** Where the keys live (OS keychain, key file, ...). */
+  keystore: string;
+}
+
 export const api = {
   listClips: (query: ListQuery) => call<ClipSummary[]>("list_clips", { query }),
   getClip: (id: string) => call<Clip | null>("get_clip", { id }),
@@ -122,6 +130,13 @@ export const api = {
   /** Release the global hotkeys while Settings records a new one (desktop). */
   suspendHotkeys: (suspended: boolean) => call<void>("suspend_hotkeys", { suspended }),
   backendStatus: () => call<string | null>("backend_status"),
+  /** Passphrase lock on the local keys (desktop). */
+  lockStatus: () => call<LockView>("lock_status"),
+  lockUnlock: (passphrase: string) => call<void>("lock_unlock", { passphrase }),
+  lockEnable: (passphrase: string) => call<void>("lock_enable", { passphrase }),
+  lockChange: (current: string, newPassphrase: string) =>
+    call<void>("lock_change", { current, new: newPassphrase }),
+  lockDisable: (passphrase: string) => call<void>("lock_disable", { passphrase }),
   getSettings: () => call<SettingsView>("get_settings"),
   updateSettings: (settings: Settings) => call<SettingsView>("update_settings", { settings }),
 };

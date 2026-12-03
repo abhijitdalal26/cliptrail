@@ -880,6 +880,13 @@ export async function handle(cmd: string, a: Record<string, unknown>): Promise<u
       return false;
     case "backend_status":
       return null;
+    case "lock_status":
+      return { state: "off", keystore: "mock" };
+    case "lock_unlock":
+    case "lock_enable":
+    case "lock_change":
+    case "lock_disable":
+      return null;
     default:
       return null;
   }

@@ -675,6 +675,89 @@ fn settings_view(app: &AppHandle) -> SettingsView {
     }
 }
 
+// ---- passphrase lock --------------------------------------------------------
+
+#[cfg(desktop)]
+#[derive(Serialize)]
+pub struct LockView {
+    /// "off" | "locked" | "unlocked"
+    pub state: &'static str,
+    /// Where the keys live ("Windows Credential Manager", "file (...)", ...).
+    pub keystore: String,
+}
+
+#[cfg(desktop)]
+fn lock_view(app: &AppHandle) -> CmdResult<LockView> {
+    let state = app.state::<AppState>();
+    let ks = state.core_arc().keystore()?;
+    let s = clipd_sync::lock::state(&*ks).map_err(|e| format!("{e:#}"))?;
+    Ok(LockView {
+        state: match s {
+            clipd_sync::lock::LockState::Off => "off",
+            clipd_sync::lock::LockState::Locked => "locked",
+            clipd_sync::lock::LockState::Unlocked => "unlocked",
+        },
+        keystore: ks.describe(),
+    })
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub fn lock_status(app: AppHandle) -> CmdResult<LockView> {
+    lock_view(&app)
+}
+
+/// Unlock the key store, then reopen the pipeline (it failed at startup).
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn lock_unlock(app: AppHandle, passphrase: String) -> CmdResult<()> {
+    let core = app.state::<AppState>().core_arc();
+    let ks = core.keystore()?;
+    blocking(move || {
+        clipd_sync::lock::unlock(&*ks, &passphrase).map_err(|e| format!("{e:#}"))?;
+        let s = core.settings();
+        core.reload_pipeline(&s)
+    })
+    .await?;
+    let _ = app.emit("backend-changed", ());
+    let _ = app.emit("clips-updated", ());
+    Ok(())
+}
+
+/// Turn the passphrase lock on (wraps the secrets in the key store).
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn lock_enable(app: AppHandle, passphrase: String) -> CmdResult<()> {
+    let core = app.state::<AppState>().core_arc();
+    let ks = core.keystore()?;
+    blocking(move || clipd_sync::lock::enable(&*ks, &passphrase).map_err(|e| format!("{e:#}")))
+        .await?;
+    let _ = app.emit("settings-changed", ());
+    Ok(())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn lock_change(app: AppHandle, current: String, new: String) -> CmdResult<()> {
+    let core = app.state::<AppState>().core_arc();
+    let ks = core.keystore()?;
+    blocking(move || clipd_sync::lock::change(&*ks, &current, &new).map_err(|e| format!("{e:#}")))
+        .await?;
+    let _ = app.emit("settings-changed", ());
+    Ok(())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn lock_disable(app: AppHandle, passphrase: String) -> CmdResult<()> {
+    let core = app.state::<AppState>().core_arc();
+    let ks = core.keystore()?;
+    blocking(move || clipd_sync::lock::disable(&*ks, &passphrase).map_err(|e| format!("{e:#}")))
+        .await?;
+    let _ = app.emit("settings-changed", ());
+    Ok(())
+}
+
 #[tauri::command]
 pub fn get_settings(app: AppHandle) -> SettingsView {
     settings_view(&app)
