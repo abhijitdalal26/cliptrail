@@ -9,7 +9,7 @@
 
 **Your clipboard, everywhere, forever.** An open-source, end-to-end-encrypted clipboard history that captures everything you copy, organizes it automatically, and syncs it across Windows, macOS, Linux and Android — so the link from last Tuesday or the code you copied on your phone is always one hotkey away.
 
-> **Status: pre-alpha, v1 in active development.** Working today: the Rust core, Windows clipboard capture, the `clipd` CLI and the Windows desktop app (dashboard, quick picker, tray). In progress: encrypted laptop ↔ phone sync and the Android app. Linux capture is written and CI-checked but not yet tested on a real session. Website: <https://abhijitdalal26.github.io/cliptrail/> · Docs: <https://abhijitdalal26.github.io/cliptrail/docs/>
+> **Status: pre-alpha, v1 in active development.** Working today: the Rust core, clipboard capture and the desktop app (dashboard, quick picker, tray) on Windows, Linux and macOS, the Android app, the `clipd` CLI, and end-to-end encrypted sync between laptop and phone. Website: <https://abhijitdalal26.github.io/cliptrail/> · Docs: <https://abhijitdalal26.github.io/cliptrail/docs/>
 
 ## Try it (from source)
 
@@ -74,12 +74,12 @@ crates/clipd-core      clip model · SQLite + FTS5 trigram search · classifier 
 crates/clipd-capture   OS clipboard watcher, write-back and paste-back (Windows; Linux X11/Wayland)
 crates/clipd-cli       the `clipd` command-line tool
 crates/clipd-mcp       MCP server: lets AI agents search your clipboard history
-apps/desktop           Tauri 2 app: dashboard, quick picker, tray (Windows, Linux; macOS experimental)
+apps/desktop           Tauri 2 app: dashboard, quick picker, tray (Windows, Linux, macOS)
 apps/android-spike     Android capture experiment (accessibility trigger, no custom keyboard)
 site/                  the project website (GitHub Pages)
 ```
 
-One Rust core shared by every client · Tauri 2 + React desktop · encrypted sync with QR pairing (in progress) · no telemetry.
+One Rust core shared by every client · Tauri 2 + React desktop · encrypted sync with QR pairing · no telemetry.
 
 ## Code signing policy
 
