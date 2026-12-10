@@ -112,11 +112,9 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
           )}
         </div>
 
-        {!trash && !isAndroid && !s.masked && (s.kind === "text" || s.kind === "link") && (
+        {!trash && !isAndroid && phones.length > 0 && !s.masked && (s.kind === "text" || s.kind === "link") && (
           <div className="flex flex-wrap gap-2 px-5 pt-3">
-            {phones.length === 0 ? (
-              <Button size="sm" onClick={() => toast("Pair your phone in Settings › Devices › Send to my phone")}>Send to my phone</Button>
-            ) : phones.map((phone) => (
+            {phones.map((phone) => (
               <Button key={phone.pair_id} size="sm" onClick={() => {
                 void syncApi.sendPhone(phone.pair_id, s.id).then(
                   () => toast(`Queued for ${phone.name}`),

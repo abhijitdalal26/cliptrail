@@ -479,7 +479,7 @@ function DevicesSection({ pairLink, onPairLinkUsed }: { pairLink: string | null;
             <div className="min-w-0 flex-1">
               <div className="text-[14px] font-semibold text-fg">Sync with your computer</div>
               <div className="mt-0.5 text-[12.5px] leading-[1.45] text-fg-3">
-                Connect both devices to the same Wi-Fi. On your PC, open ClipTrail › Settings › Devices › Send to my phone.
+                Connect both devices to the same Wi-Fi. On your PC, open ClipTrail › Settings › Devices › Connect phone.
               </div>
             </div>
           </div>
@@ -523,10 +523,10 @@ function DevicesSection({ pairLink, onPairLinkUsed }: { pairLink: string | null;
                   disabled={busy || !link.trim().startsWith("cliptrail://pair")}
                   onClick={() => void pair(link)}
                 >
-                  {busy ? "Pairing…" : manualOffer ? "Pair to receive clips" : "Share history and pair"}
+                  {busy ? "Pairing…" : manualOffer ? "Pair to receive clips" : "Connect and sync history"}
                 </Button>
               </div>
-              <p className="text-[12px] text-fg-3">{manualOffer ? "You’ll receive selected clips. The history already on both devices stays private." : "Pairing shares eligible past and future clips with every device paired to this computer."}</p>
+              <p className="text-[12px] text-fg-3">{manualOffer ? "You’ll receive selected clips. The history already on both devices stays private." : "Pairing shares existing history and new clips allowed by your privacy settings. On Android, use Share → ClipTrail or Save clipboard to add clips."}</p>
             </div>
           )}
           {busy && !pasting && <div className="mt-3 text-[12.5px] text-fg-3">Pairing…</div>}

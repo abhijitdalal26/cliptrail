@@ -57,18 +57,17 @@ export function DevicesSection() {
     <section>
       <h3 className="mb-2 px-1 text-[11px] font-semibold tracking-[0.05em] text-fg-3 uppercase">Devices</h3>
       <div className="divide-y divide-[var(--border)] overflow-visible rounded-xl border border-line bg-panel">
-        <PairRow manual />
         {view.phones?.map((phone) => (
-          <Row key={phone.pair_id} title={phone.name} desc="Receives clips you send">
+          <Row key={phone.pair_id} title={phone.name} desc="Previously paired for selected clips. Reconnect below to share history.">
             <Button size="sm" onClick={() => void run(() => syncApi.revokePhone(phone.pair_id, phone.device_id))}>Revoke</Button>
           </Row>
         ))}
         <Row
-          title="Sync with my devices"
+          title="Encrypted sync"
           desc={
             <>
-              Clips you copy show up on your paired phone and computers, end-to-end encrypted. Works over your
-              local network; nothing goes to the cloud.
+              Share existing history and new clips across paired devices with end-to-end encryption.
+              Devices reconnect automatically on the same local network.
               <StatusLine view={view} />
             </>
           }
@@ -81,7 +80,7 @@ export function DevicesSection() {
               </Button>
             )}
             <Switch
-              label="Sync with my devices"
+              label="Encrypted sync"
               checked={view.enabled}
               disabled={busy}
               onChange={(v) => void run(() => syncApi.setEnabled(v))}
@@ -147,7 +146,7 @@ function StatusLine({ view }: { view: SyncView }) {
   );
 }
 
-function PairRow({ manual = false }: { manual?: boolean }) {
+function PairRow() {
   const [starting, setStarting] = useState(false);
   const [offer, setOffer] = useState<OfferView | null>(null);
   const [paired, setPaired] = useState<PairedNotice | null>(null);
@@ -158,7 +157,7 @@ function PairRow({ manual = false }: { manual?: boolean }) {
   useEffect(() => {
     if (!offer) return;
     const t = window.setInterval(() => setNow(Date.now()), 1000);
-    const un = listen<PairedNotice>(manual ? "phone-paired" : "sync-paired", (n) => {
+    const un = listen<PairedNotice>("sync-paired", (n) => {
       setPaired(n);
       setOffer(null);
       refreshSync();
@@ -167,9 +166,9 @@ function PairRow({ manual = false }: { manual?: boolean }) {
       window.clearInterval(t);
       un();
     };
-  }, [offer, manual]);
+  }, [offer]);
 
-  const cancelOffer = manual ? syncApi.cancelPhoneOffer : syncApi.cancelOffer;
+  const cancelOffer = syncApi.cancelOffer;
   useEffect(() => () => void cancelOffer().catch(() => undefined), [cancelOffer]);
 
   const start = async () => {
@@ -177,7 +176,7 @@ function PairRow({ manual = false }: { manual?: boolean }) {
     try {
       setPaired(null);
       setCopied(false);
-      const o = await (manual ? syncApi.createPhoneOffer() : syncApi.createOffer());
+      const o = await syncApi.createOffer();
       setNow(Date.now());
       setOffer(o);
       setError(null);
@@ -202,14 +201,14 @@ function PairRow({ manual = false }: { manual?: boolean }) {
     <div className="px-4 py-3.5">
       <div className="flex items-center gap-6">
         <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-medium text-fg">{manual ? "Send to my phone" : "Pair for history sync"}</div>
+          <div className="text-[13px] font-medium text-fg">Connect your phone</div>
           <div className="mt-0.5 text-[12px] leading-[1.45] text-fg-3">
-            {manual ? "Send selected text and links over Wi-Fi. Your existing history stays on this PC." : "Share eligible past and future clips with the phone."}
+            Pairing shares existing history and new clips allowed by your privacy settings.
           </div>
         </div>
         {!offer && (
           <Button size="sm" variant="primary" icon={QrCode} disabled={starting} onClick={() => void start()}>
-            {starting ? "Preparing pairing…" : manual ? "Pair a phone" : "Share history and pair"}
+            {starting ? "Preparing pairing…" : "Connect phone"}
           </Button>
         )}
       </div>
