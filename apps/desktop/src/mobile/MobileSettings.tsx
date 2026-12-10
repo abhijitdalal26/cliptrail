@@ -405,7 +405,7 @@ function DevicesSection({ pairLink, onPairLinkUsed }: { pairLink: string | null;
     setBusy(true);
     setError(null);
     try {
-      const out = await syncApi.pair(uri.trim());
+      const out = await syncApi.pair(uri.trim(), !manualOffer);
       setPaired(out);
       setPasting(false);
       setLink("");
@@ -417,7 +417,9 @@ function DevicesSection({ pairLink, onPairLinkUsed }: { pairLink: string | null;
     }
   };
 
-  // Opened from a cliptrail://pair link: pair right away (the check code is shown after).
+  const manualOffer = new URLSearchParams(link.trim().split("?")[1]).get("v") === "2";
+
+  // A link identifies the hub. Sharing history requires a separate user action.
   useEffect(() => {
     if (!pairLink || started.current === pairLink || !v) return;
     started.current = pairLink;
@@ -427,14 +429,17 @@ function DevicesSection({ pairLink, onPairLinkUsed }: { pairLink: string | null;
       return;
     }
     setLink(pairLink);
-    void pair(pairLink);
+    setPasting(true);
   }, [pairLink, v, onPairLinkUsed]);
 
   const scan = async () => {
     setError(null);
     try {
       const r = await androidApi.scanQr();
-      if (r.text) await pair(r.text);
+      if (r.text) {
+        setLink(r.text);
+        setPasting(true);
+      }
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -474,8 +479,7 @@ function DevicesSection({ pairLink, onPairLinkUsed }: { pairLink: string | null;
             <div className="min-w-0 flex-1">
               <div className="text-[14px] font-semibold text-fg">Sync with your computer</div>
               <div className="mt-0.5 text-[12.5px] leading-[1.45] text-fg-3">
-                On the computer: ClipTrail › Settings › Devices › Pair a phone. Same Wi-Fi; end-to-end encrypted;
-                optional — ClipTrail works fine on its own.
+                Connect both devices to the same Wi-Fi. On your PC, open ClipTrail › Settings › Devices › Send to my phone.
               </div>
             </div>
           </div>
@@ -519,9 +523,10 @@ function DevicesSection({ pairLink, onPairLinkUsed }: { pairLink: string | null;
                   disabled={busy || !link.trim().startsWith("cliptrail://pair")}
                   onClick={() => void pair(link)}
                 >
-                  {busy ? "Pairing…" : "Pair"}
+                  {busy ? "Pairing…" : manualOffer ? "Pair to receive clips" : "Share history and pair"}
                 </Button>
               </div>
+              <p className="text-[12px] text-fg-3">{manualOffer ? "You’ll receive selected clips. The history already on both devices stays private." : "Pairing shares eligible past and future clips with every device paired to this computer."}</p>
             </div>
           )}
           {busy && !pasting && <div className="mt-3 text-[12.5px] text-fg-3">Pairing…</div>}
@@ -542,7 +547,7 @@ function DevicesSection({ pairLink, onPairLinkUsed }: { pairLink: string | null;
                 {!v.enabled
                   ? "Sync is off"
                   : st.connected
-                    ? "Connected · syncing"
+                    ? st.space_id?.startsWith("manual-") ? "Connected · receiving selected clips" : "Connected · syncing"
                     : `Not connected${st.last_error ? ` · ${st.last_error}` : " · same Wi-Fi?"}`}
               </div>
             </div>

@@ -126,9 +126,10 @@ pub async fn pair(
     let http = http()?;
     let mut found: Option<(String, PairResponse)> = None;
     let mut last_err = anyhow!("the pairing link has no hosts");
+    let endpoint = if uri.manual { "manual/pair" } else { "pair" };
     for host in &uri.hosts {
         let res = http
-            .post(format!("http://{host}/v1/pair"))
+            .post(format!("http://{host}/v1/{endpoint}"))
             .header("content-type", "application/json")
             .body(body.clone())
             .send()
@@ -145,7 +146,7 @@ pub async fn pair(
             Err(e) => {
                 tracing::debug!(%host, "pair attempt failed: {e}");
                 last_err = anyhow!(
-                    "couldn't reach the hub at {} (same Wi-Fi? firewall set to allow ClipTrail on Private networks?)",
+                    "couldn't reach the hub at {} (check that both devices are on the same local network and ClipTrail has firewall permission)",
                     uri.hosts.join(", ")
                 );
             }
@@ -153,6 +154,10 @@ pub async fn pair(
     }
     let (host, resp) = found.ok_or(last_err)?;
     let result = pairing.finish(&resp)?;
+    anyhow::ensure!(
+        crate::manual_space(&result.space_id) == uri.manual,
+        "pairing mode mismatch"
+    );
 
     let dd = data_dir.to_path_buf();
     let mut hosts = vec![host.clone()];
@@ -168,13 +173,16 @@ pub async fn pair(
     };
     let (master, token) = (result.master_key.clone(), result.token.clone());
     let backfilled = blocking(move || {
-        keystore.set(MASTER_KEY, master.as_bytes())?;
-        keystore.set(DEVICE_TOKEN, token.as_bytes())?;
+        crate::lock::ks_set(keystore.as_ref(), MASTER_KEY, master.as_bytes())?;
+        crate::lock::ks_set(keystore.as_ref(), DEVICE_TOKEN, token.as_bytes())?;
         let db = open_db(&dd)?;
         let pipeline = open_pipeline(&dd)?;
         db.set_i64("journal_cursor", pipeline.store().journal_head()?)?;
         db.set_i64("last_seq", 0)?;
         db.save_space(&space)?;
+        if uri.manual {
+            return Ok(0);
+        }
         drop((db, pipeline));
         let engine = Engine::open(&dd, &*keystore)?;
         let events = engine.backfill(crate::engine::BACKFILL_LIMIT)?;
@@ -211,7 +219,7 @@ pub async fn unpair(data_dir: &Path, keystore: Arc<dyn KeyStore>) -> Result<bool
         if space.role != Role::Client {
             bail!("this device is the sync hub; turn sync off instead");
         }
-        let token = ks.get(DEVICE_TOKEN)?;
+        let token = crate::lock::ks_get(&*ks, DEVICE_TOKEN)?;
         Ok(Some((space, token)))
     })
     .await?;
@@ -296,9 +304,7 @@ pub fn start(cfg: ClientConfig) -> Result<ClientHandle> {
     if engine.role() != Role::Client {
         bail!("this data dir is not paired as a client");
     }
-    let token = cfg
-        .keystore
-        .get(DEVICE_TOKEN)?
+    let token = crate::lock::ks_get(&*cfg.keystore, DEVICE_TOKEN)?
         .context("device token missing from the key store; pair again")?;
     let token = SecretKey::from_slice(&token).context("device token is corrupt")?;
     let (stop_tx, stop_rx) = watch::channel(false);

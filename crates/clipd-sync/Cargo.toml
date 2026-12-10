@@ -30,6 +30,8 @@ ulid.workspace = true
 sha2.workspace = true
 tracing.workspace = true
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+# Passphrase lock: Argon2id derives the KEK that wraps keystore secrets.
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 hkdf = "0.13"
 hmac = "0.13"

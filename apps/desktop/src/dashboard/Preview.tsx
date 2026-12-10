@@ -30,7 +30,7 @@ import { isAndroid } from "../lib/platform";
 import { KIND_META, subkindLabel } from "../lib/kinds";
 import type { Clip, ClipSummary } from "../lib/types";
 import { AppAvatar, Button, IconButton, KindBadge } from "../components/ui";
-import { platformIcon, syncApi, useOtherDevice, type ImportedFile } from "../lib/sync";
+import { platformIcon, syncApi, useSyncView, useOtherDevice, type ImportedFile } from "../lib/sync";
 import { Actions } from "./Actions";
 import { FilePreview } from "../components/FilePreview";
 import { mediaKind } from "../lib/media";
@@ -57,6 +57,7 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
   const [full, setFull] = useState<Clip | null>(null);
   const [tab, setTab] = useState<Tab>("details");
   const id = summary?.id;
+  const phones = useSyncView()?.phones ?? [];
   const remote = useRemoteFiles(summary, toast);
 
   useEffect(() => {
@@ -110,6 +111,21 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
             </div>
           )}
         </div>
+
+        {!trash && !isAndroid && !s.masked && (s.kind === "text" || s.kind === "link") && (
+          <div className="flex flex-wrap gap-2 px-5 pt-3">
+            {phones.length === 0 ? (
+              <Button size="sm" onClick={() => toast("Pair your phone in Settings › Devices › Send to my phone")}>Send to my phone</Button>
+            ) : phones.map((phone) => (
+              <Button key={phone.pair_id} size="sm" onClick={() => {
+                void syncApi.sendPhone(phone.pair_id, s.id).then(
+                  () => toast(`Queued for ${phone.name}`),
+                  (e) => toast(errorMessage(e)),
+                );
+              }}>{phones.length === 1 ? "Send to my phone" : `Send to ${phone.name}`}</Button>
+            ))}
+          </div>
+        )}
 
         {/* The content; clicking it copies it (dragging still selects part of it) */}
         <div className="px-5 pt-3.5">

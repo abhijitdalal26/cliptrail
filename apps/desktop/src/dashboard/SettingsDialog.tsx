@@ -13,6 +13,7 @@ import { Modal } from "../components/Modal";
 import { Button, Kbd, Segmented, Switch } from "../components/ui";
 import { DevicesSection } from "./DevicesSection";
 import { AssistantsSection } from "./AssistantsSection";
+import { LockSection } from "./LockSection";
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [view, setView] = useState<SettingsView | null>(null);
@@ -206,6 +207,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             onChange={(apps) => void save({ excluded_apps: apps }, "excluded")}
           />
         </Section>
+
+        <LockSection />
 
         <Section title="Storage">
           <Row title="Keep history" desc="Older clips are deleted automatically. Favorites are always kept." error={errors.retention}>

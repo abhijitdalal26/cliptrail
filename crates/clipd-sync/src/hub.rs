@@ -312,8 +312,9 @@ impl HubHandle {
     pub fn create_offer(&self) -> OfferView {
         let now = now_millis();
         let hosts = self.hub.hosts();
-        let uri =
+        let mut uri =
             lock(&self.hub.offers).create(hosts.clone(), &self.hub.engine.space.hub_name, now);
+        uri.manual = crate::manual_space(self.space_id());
         let text = uri.to_uri();
         OfferView {
             svg: qr_svg(&text),
@@ -321,6 +322,64 @@ impl HubHandle {
             expires_at: now + crate::pairing::OFFER_TTL_MS,
             hosts,
         }
+    }
+
+    /// Append only the selected text to this phone's encrypted log.
+    pub fn send_clip(&self, source_data_dir: &std::path::Path, clip_id: &str) -> Result<()> {
+        use crate::envelope::{ClipAdded, Event};
+        let engine = &self.hub.engine;
+        anyhow::ensure!(
+            crate::manual_space(self.space_id())
+                && engine
+                    .db
+                    .devices()?
+                    .iter()
+                    .any(|d| !d.is_self && d.revoked_at.is_none()),
+            "pair a phone first"
+        );
+        let source = crate::engine::open_pipeline(source_data_dir)?;
+        let clip = source
+            .store()
+            .get(clip_id)?
+            .context("clip no longer exists")?;
+        anyhow::ensure!(
+            !clip.summary.masked
+                && matches!(
+                    clip.summary.kind,
+                    clipd_core::Kind::Text | clipd_core::Kind::Link
+                ),
+            "choose a text clip or link"
+        );
+        let text = clip.text.context("clip has no text")?;
+        anyhow::ensure!(
+            !text.is_empty() && text.len() <= crate::MAX_MANUAL_TEXT_BYTES,
+            "text must be between 1 byte and 1 MiB"
+        );
+        let hash = source
+            .store()
+            .content_hash(clip_id)?
+            .context("clip no longer exists")?;
+        let now = now_millis();
+        let event = Event::ClipAdded(Box::new(ClipAdded {
+            hash: crate::crypto::b64(&hash),
+            kind: clip.summary.kind,
+            subkind: None,
+            text: Some(text),
+            html: None,
+            files: Vec::new(),
+            source_app: None,
+            origin: engine.device_id().to_owned(),
+            created_at: now,
+            last_seen_at: now,
+            copy_count: 1,
+            image: None,
+        }));
+        if let Some(env) =
+            crate::hub_append(engine, &crate::engine::LocalEvent { event, blob: None })?
+        {
+            let _ = self.hub.tx.send(HubMsg::Event(env));
+        }
+        Ok(())
     }
 
     /// Withdraw unused QR codes.
@@ -525,25 +584,33 @@ async fn pump_local(hub: &Arc<Hub>) {
 }
 
 fn router(hub: Arc<Hub>) -> Router {
-    Router::new()
+    let private = crate::manual_space(&hub.engine.space.space_id);
+    let router = if private {
+        Router::new()
+            .route("/v1/manual/pair", post(pair))
+            .route("/v1/events", get(get_events))
+    } else {
+        Router::new()
+            .route("/v1/pair", post(pair))
+            .route(
+                "/v1/events",
+                get(get_events)
+                    .post(post_events)
+                    .layer(DefaultBodyLimit::max(EVENTS_BODY_LIMIT)),
+            )
+            .route(
+                "/v1/blobs/{blob_id}",
+                put(put_blob)
+                    .get(get_blob)
+                    .layer(DefaultBodyLimit::max(BLOB_BODY_LIMIT)),
+            )
+            .route("/v1/files/{blob_id}/{index}", get(get_file))
+    };
+    router
         .route("/v1/hello", get(hello))
-        .route("/v1/pair", post(pair))
-        .route(
-            "/v1/events",
-            get(get_events)
-                .post(post_events)
-                .layer(DefaultBodyLimit::max(EVENTS_BODY_LIMIT)),
-        )
         .route("/v1/stream", get(stream))
         .route("/v1/devices", get(devices))
         .route("/v1/devices/me", axum::routing::delete(unpair_me))
-        .route(
-            "/v1/blobs/{blob_id}",
-            put(put_blob)
-                .get(get_blob)
-                .layer(DefaultBodyLimit::max(BLOB_BODY_LIMIT)),
-        )
-        .route("/v1/files/{blob_id}/{index}", get(get_file))
         .layer(middleware::from_fn(lan_only))
         .with_state(hub)
 }
@@ -664,6 +731,15 @@ async fn pair(
     let req: PairRequest = serde_json::from_slice(&body)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "malformed pairing request".into()))?;
     let e = &hub.engine;
+    let mut offers = lock(&hub.offers);
+    if crate::manual_space(&e.space.space_id)
+        && (req.platform != "android" || e.db.devices()?.iter().any(|d| !d.is_self))
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "this pairing is for one Android phone".into(),
+        ));
+    }
     if req.device_id == e.space.device_id {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -672,7 +748,6 @@ async fn pair(
     }
     let now = now_millis();
     let res = {
-        let mut offers = lock(&hub.offers);
         offers.allow(limit_key(peer.ip()), now).and_then(|_| {
             offers.accept(
                 &req,
@@ -698,6 +773,12 @@ async fn pair(
             return Err(ApiError(code, err.to_string()));
         }
     };
+    // Re-pairing an id that already has an active token rotates it — fine
+    // for a device retrying after a lost response, but worth a warn so a
+    // stolen offer being used to claim a live device id is visible.
+    if e.db.active_token(&dev.device_id)?.is_some() {
+        tracing::warn!(device = %dev.device_id, "pairing replaced an active device token");
+    }
     let sealed = e
         .keys
         .wrap

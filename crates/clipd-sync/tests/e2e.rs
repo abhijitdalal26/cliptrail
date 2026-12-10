@@ -866,3 +866,95 @@ async fn copied_documents_import_on_request_only() {
     a.shutdown().await;
     hub.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manual_phone_receives_only_explicit_sends() {
+    let root = TempDir::new("private-desktop");
+    let phone = TempDir::new("private-phone");
+    let other = TempDir::new("other-phone");
+    let desktop_keys = Arc::new(MemoryKeyStore::default());
+    let phone_keys = Arc::new(MemoryKeyStore::default());
+    clipd_sync::unlock_data_dir(&root.0, desktop_keys.as_ref()).unwrap();
+    let desktop = pipeline(&root.0);
+    let mobile = pipeline(&phone.0);
+    text(&desktop, "desktop private history");
+    text(&mobile, "phone private history");
+
+    let (hub, offer) = clipd_sync::manual::create(&root.0, desktop_keys.clone())
+        .await
+        .unwrap();
+    let mut uri = clipd_sync::pairing::PairUri::parse(&offer.uri).unwrap();
+    assert!(uri.manual);
+    uri.hosts = vec![format!("127.0.0.1:{}", hub.port())];
+    uri.manual = false;
+    assert!(
+        client::pair(
+            &phone.0,
+            phone_keys.clone(),
+            &uri.to_uri(),
+            "Phone",
+            "android"
+        )
+        .await
+        .is_err()
+    );
+    uri.manual = true;
+    let outcome = client::pair(
+        &phone.0,
+        phone_keys.clone(),
+        &uri.to_uri(),
+        "Phone",
+        "android",
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.backfilled, 0);
+    let mut second = clipd_sync::pairing::PairUri::parse(&hub.create_offer().uri).unwrap();
+    second.hosts = uri.hosts.clone();
+    assert!(
+        client::pair(
+            &other.0,
+            Arc::new(MemoryKeyStore::default()),
+            &second.to_uri(),
+            "Other",
+            "android"
+        )
+        .await
+        .is_err()
+    );
+
+    let (other_hub, _) = clipd_sync::manual::create(&root.0, desktop_keys.clone())
+        .await
+        .unwrap();
+    let id = text(&desktop, "https://example.org/selected");
+    let later = text(&mobile, "phone clipboard after pairing");
+    assert!(!later.is_empty());
+    hub.send_clip(&root.0, &id).unwrap();
+    assert_eq!(other_hub.status().unwrap().head_seq, 0);
+    assert!(hub.send_clip(&root.0, &image(&desktop, 8)).is_err());
+    let pair_id = hub.space_id().to_owned();
+    assert_eq!(
+        clipd_sync::manual::list(&root.0, desktop_keys.as_ref()).unwrap(),
+        vec![pair_id.clone()]
+    );
+    let private_db = clipd_sync::engine::open_db(&root.0.join("manual").join(&pair_id)).unwrap();
+    let envelope = private_db.envelopes_since(0, 1).unwrap().remove(0).env;
+    let peer = Engine::open(&phone.0, phone_keys.as_ref()).unwrap();
+    assert!(peer.collect_local().unwrap().0.is_empty());
+    assert!(envelope.open(&peer.keys, &pair_id).is_ok());
+    hub.shutdown().await;
+    let restarted = clipd_sync::manual::start(&root.0, desktop_keys, &pair_id)
+        .await
+        .unwrap();
+    let receiver = start_client(&phone.0, &phone_keys);
+    wait("queued link delivered", || {
+        find(&mobile, "https://example.org/selected").is_some()
+    })
+    .await;
+    assert!(find(&mobile, "desktop private history").is_none());
+    assert!(find(&desktop, "phone private history").is_none());
+    assert_eq!(restarted.status().unwrap().head_seq, 1);
+    receiver.shutdown().await;
+    restarted.shutdown().await;
+    other_hub.shutdown().await;
+}

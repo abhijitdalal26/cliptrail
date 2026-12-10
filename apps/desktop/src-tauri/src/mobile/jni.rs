@@ -53,6 +53,15 @@ fn source(pkg: Option<String>) -> Option<String> {
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_cliptrail_app_NativeCore_reconnect(_env: JNIEnv, _class: JClass) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        tauri::async_runtime::spawn(async {
+            let _ = super::sync::sync_reconnect().await;
+        });
+    }));
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_cliptrail_app_NativeCore_nativeInit<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,

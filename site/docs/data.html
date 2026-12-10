@@ -54,7 +54,7 @@
   <div class="docs-crumb"><a href="index.html">Docs</a> / Reference</div>
   <article class="prose">
 <h1>Data, backup &amp; uninstall</h1>
-<p class="doc-lede">Your whole history is one folder on your device. Nothing is stored anywhere else, so backing up, moving or deleting it is just a matter of that folder.</p>
+<p class="doc-lede">Your data folder holds your history, images and settings. Restoring encrypted history also requires the database key, which may live in your operating system’s keychain.</p>
 
 <h2 id="location">Where your data lives</h2>
 <div class="table-wrap"><table>
@@ -72,15 +72,15 @@
   <thead><tr><th scope="col">File / folder</th><th scope="col">Contents</th></tr></thead>
   <tbody>
     <tr><td><code>clips.db</code> (+ <code>-wal</code>, <code>-shm</code>)</td><td>Your history: text, metadata and the search index (SQLite).</td></tr>
-    <tr><td><code>images/</code></td><td>Full-size images as PNG.</td></tr>
+    <tr><td><code>images/</code></td><td>Encrypted full-size PNG images.</td></tr>
     <tr><td><code>thumbs/</code></td><td>Thumbnails for the timeline.</td></tr>
     <tr><td><code>settings.json</code></td><td>Desktop app settings.</td></tr>
     <tr><td><code>device_id</code></td><td>This device's random id.</td></tr>
     <tr><td><code>sync.db</code></td><td>Sync state: paired devices, the hub's encrypted event log, progress. Only if you use sync.</td></tr>
-    <tr><td><code>keys/</code></td><td>Sync keys, only where the OS keychain isn't used (Linux, or <code>CLIPTRAIL_KEYSTORE=file</code>). On Windows and macOS the keys are in Credential Manager / Keychain.</td></tr>
+    <tr><td><code>keys/</code></td><td>Database and sync keys, where the OS keychain isn't used (Linux, or <code>CLIPTRAIL_KEYSTORE=file</code>). On Windows and macOS the keys are in Credential Manager / Keychain.</td></tr>
   </tbody>
 </table></div>
-<div class="callout warn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg><div><p><strong>The database isn't encrypted at rest yet.</strong> It's protected by your OS account, like your browser history. Encrypting it is on the roadmap. Treat backups of this folder as sensitive.</p></div></div>
+<div class="callout warn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg><div><p><strong>Keep the database key with your recovery plan.</strong> ClipTrail encrypts the history, search index, sync database, images and thumbnails. Older data migrates on open or in the background. Settings and device identifiers remain readable.</p></div></div>
 
 <h2 id="custom">Use a different folder</h2>
 <p>Set <code>CLIPTRAIL_DATA_DIR</code> before starting the app or CLI to use another folder, for a throwaway test history or a folder on another drive:</p>
@@ -92,11 +92,11 @@ export CLIPTRAIL_DATA_DIR="$HOME/clip-test"</code></pre>
 
 <h2 id="backup">Back up and restore</h2>
 <ol class="steps-list">
-  <li><strong>Quit ClipTrail</strong> (tray → Quit) so the database is closed and complete.</li>
-  <li><strong>Copy the whole data folder</strong> somewhere safe.</li>
+  <li><strong>Quit ClipTrail</strong> (tray → Quit) and stop any running ClipTrail CLI or MCP processes so all database writers are closed.</li>
+  <li><strong>Copy the whole data folder</strong>, including the device ID and any <code>keys/</code> directory, to encrypted backup storage. When using Credential Manager or Keychain, retain access to the matching account and keychain entries as well.</li>
   <li>To restore, quit ClipTrail, put the folder back in the same place (or point <code>CLIPTRAIL_DATA_DIR</code> at it), and start the app.</li>
 </ol>
-<p>Restoring onto a <em>different</em> computer works for your history. For sync, run <code>clipd sync reset</code> there and pair again, because the keys live in the original computer's keychain.</p>
+<p>An encrypted history requires its original database key. When that key lives in the original computer&#39;s keychain, copying the folder alone cannot restore it on another computer. Pair a new device with a working device to receive available synced history. Local-only clips require the original backup and key.</p>
 
 <h2 id="reset">Reset</h2>
 <ul>

@@ -7,11 +7,13 @@
 
 # ClipTrail
 
-**Your clipboard, everywhere, forever.** An open-source, end-to-end-encrypted clipboard history that captures everything you copy, organizes it automatically, and syncs it across Windows, macOS, Linux and Android — so the link from last Tuesday or the code you copied on your phone is always one hotkey away.
+**Find what you copied. Choose what you share.** ClipTrail is an open-source clipboard history with local search, automatic categories, and optional end-to-end encrypted sync on your local network.
 
-> **Status: pre-alpha, v1 in active development.** Working today: the Rust core, Windows clipboard capture, the `clipd` CLI and the Windows desktop app (dashboard, quick picker, tray). In progress: encrypted laptop ↔ phone sync and the Android app. Linux capture is written and CI-checked but not yet tested on a real session. Website: <https://abhijitdalal26.github.io/cliptrail/> · Docs: <https://abhijitdalal26.github.io/cliptrail/docs/>
+> **[Download ClipTrail v0.2.0](https://github.com/abhijitdalal26/cliptrail/releases/tag/v0.2.0)** for Windows, Linux, or Android. macOS support is experimental.
 
-## Try it (from source)
+**New in v0.2.0.** It adds a separate **Send to my phone** flow for selected text and links. Pairing this way does not copy or sync existing history; only items you select and send leave the PC. Full history sync remains a separate, explicit choice.
+
+## Install or build from source
 
 Installers are attached to [Releases](https://github.com/abhijitdalal26/cliptrail/releases) and linked from the [download page](https://abhijitdalal26.github.io/cliptrail/download.html).
 
@@ -37,20 +39,26 @@ cargo run -p clipd-cli -- stats
 
 Set `CLIPTRAIL_DATA_DIR` to keep a throwaway history while experimenting. The quick picker opens with **Ctrl+Shift+Space**; press **?** in the dashboard for every shortcut.
 
-## Why another clipboard app?
-
-Existing tools split into two camps: **great history, one machine** (Ditto, Maccy, Paste) or **sync without history** (KDE Connect, Phone Link, universal clipboards). Nothing gives you deep, organized, searchable history that follows you across ecosystems. ClipTrail does — and it's open source so you can audit every byte or self-host the relay.
-
 ## What it does
 
-- Captures every copy — text, links, code, images, files — nothing lost after 25 items or a reboot
-- Auto-sorts into categories (link, code, note, contact, image, sensitive) with zero tagging
-- Browse back through time — timeline view, date scrubber, calendar heatmap
-- Instant full-text search with filters (category, date, device, source app)
-- End-to-end encrypted sync — the relay stores ciphertext it cannot read
-- Two-keystroke paste: hotkey → pick a section → Enter restores focus and pastes
-- Self-host the relay with one `docker run`, or use the hosted service out of the box
-- Sensitive-clip hygiene: skips password managers, detects OTPs/keys, auto-expiry
+- Saves eligible clipboard text, links, code, images and file references to an encrypted local history. You control exclusions and retention.
+- Sorts clips into useful categories and lets you search by text, date, type, device and source app. Favorites and collections help keep important items close.
+- Opens a quick picker with **Ctrl+Shift+Space** so you can find and paste a previous clip without leaving the app you are using.
+- Syncs history between paired devices over your local network with end-to-end encryption. Pairing is explicit; there is no account or cloud history service.
+- Sends one selected text clip or link from Windows to a paired Android phone. This private send mode has its own encrypted space and starts empty.
+- Lets Android save the current clipboard when you ask, using the **Save clipboard** Quick Settings tile or **Share → Save to ClipTrail**. Android does not silently monitor the clipboard.
+- Excludes password managers by default, masks detected sensitive clips and deletes them after their configured expiry. Detection is a helpful safeguard, not a replacement for a password manager.
+- Uses no telemetry. Update checks are opt-in and updates are never installed without your confirmation.
+
+## Everyday use
+
+1. Install ClipTrail on your computer and open it. It stays in the tray while it records eligible copies.
+2. Copy normally. Open the dashboard to browse, favorite or organize a clip, or press **Ctrl+Shift+Space** to search and paste one from any app.
+3. On Android, open ClipTrail and save clipboard content with its tile, or use **Share → Save to ClipTrail** from another app.
+4. To send a PC item to Android, pair the phone once from **Settings → Devices → Send to my phone**. Scan the QR code and compare the short check code. Then select a text clip or link on Windows and choose **Send to my phone** in its preview.
+5. Both devices need to be reachable on the same Wi-Fi or phone hotspot for local transfer. On Windows, approve ClipTrail's one-time local-network firewall prompt; you do not need to change the network profile. The rule is limited to ClipTrail and local-subnet devices.
+
+The first pairing does not import history. Use **Sync with my devices → Share history and pair** only if you want to share eligible history and future clips.
 
 ## Docs
 
@@ -63,23 +71,26 @@ Existing tools split into two camps: **great history, one machine** (Ditto, Macc
 | [docs/build-plan.md](docs/build-plan.md) | The 3-day MVP plan and this repo's structure |
 | [docs/reference-codebases.md](docs/reference-codebases.md) | External repos to study — what each teaches, license, reuse vs read-only |
 | [docs/feature-candidates.md](docs/feature-candidates.md) | Final sweep: missed products + every user ask, marked A/B/C for review |
-| [docs/android-plan.md](docs/android-plan.md) | Android v1: capture without a custom keyboard, architecture, LAN sync sketch, milestones |
+| [Android setup](https://abhijitdalal26.github.io/cliptrail/docs/android.html) | Install the APK, save clipboard content, pair and reconnect |
+| [Sync and pairing](https://abhijitdalal26.github.io/cliptrail/docs/sync.html) | Local network setup, private sends, history sync and firewall permissions |
+| [docs/release.md](docs/release.md) | Build, signing and release process |
 
 ## Architecture
 
 ![ClipTrail system overview](docs/images/architecture.png)
 
 ```
-crates/clipd-core      clip model · SQLite + FTS5 trigram search · classifier · transforms · capture pipeline
-crates/clipd-capture   OS clipboard watcher, write-back and paste-back (Windows; Linux X11/Wayland)
+crates/clipd-core      clip model · encrypted SQLite + FTS5 · classifier · transforms · capture pipeline
+crates/clipd-capture   OS clipboard capture, write-back and paste-back
+crates/clipd-sync      pairing, encrypted local sync and private phone-send spaces
 crates/clipd-cli       the `clipd` command-line tool
-crates/clipd-mcp       MCP server: lets AI agents search your clipboard history
-apps/desktop           Tauri 2 app: dashboard, quick picker, tray (Windows, Linux; macOS experimental)
-apps/android-spike     Android capture experiment (accessibility trigger, no custom keyboard)
-site/                  the project website (GitHub Pages)
+crates/clipd-mcp       local MCP server for AI assistant search
+apps/desktop           Tauri 2 app: dashboard, quick picker, tray and settings
+apps/desktop/src-tauri/gen/android  Kotlin Android shell, share target and Save clipboard controls
+site/                  project website and documentation (GitHub Pages)
 ```
 
-One Rust core shared by every client · Tauri 2 + React desktop · encrypted sync with QR pairing (in progress) · no telemetry.
+Rust core shared across clients · Tauri 2 + React desktop · Kotlin Android shell · QR pairing · optional encrypted LAN sync · no telemetry.
 
 ## Code signing policy
 

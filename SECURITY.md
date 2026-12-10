@@ -4,19 +4,19 @@ A clipboard manager sits in the most sensitive data path on your machine. This i
 
 ## What the relay can see
 
-The sync relay stores and forwards **ciphertext only**. It can observe metadata — timestamps, device IDs, approximate payload sizes — but never clip contents. Encryption keys are derived on-device and never leave your devices.
+The sync relay stores and forwards **ciphertext only**. It can observe metadata — timestamps, device IDs, approximate payload sizes — but never clip contents. Paired devices share the space key. The relay does not receive it.
 
 ## What the client does with sensitive clips
 
 - Honors OS "concealed/transient" clipboard flags.
 - Auto-detects OTPs, API keys, tokens, private-key headers, and card numbers by shape → skipped or auto-expiring by default.
 - Ships a preset exclusion list for password managers (1Password, Bitwarden, KeePassXC, …) plus a per-app blocklist you control.
-- Sync is end-to-end encrypted; the hub and relays only handle ciphertext.
-- Local database encryption at rest is on the roadmap (not yet implemented); rely on full-disk encryption (BitLocker, FileVault, LUKS) meanwhile.
+- Sync events are encrypted end to end. A hub that is also a paired client can decrypt its own synchronized history.
+- The clients encrypt the history database, search index and sync database with a per-device key. Image files and thumbnails use a key derived from it. Migration of older plaintext databases retries on a later open if the file is busy. Older images migrate in the background. Full-disk encryption also protects old disk blocks and backups need their own protection.
 
 ## Scope
 
-Known platform limits (Android 10+ background reads, iOS sandboxing) shape what capture paths exist; see `docs/android-capture` when it lands. Bugs that break the trust model above — plaintext reaching the relay, secrets written to logs, key material leaving the device — are treated as **critical**.
+Known platform limits (Android 10+ background reads, iOS sandboxing) shape what capture paths exist; see the [Android setup guide](site/docs/android.html). Bugs that break the trust model above — plaintext reaching the relay, secrets written to logs, key material leaving the device — are treated as **critical**.
 
 ## Reporting a vulnerability
 

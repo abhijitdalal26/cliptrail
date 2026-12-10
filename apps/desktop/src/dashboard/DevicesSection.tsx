@@ -57,6 +57,12 @@ export function DevicesSection() {
     <section>
       <h3 className="mb-2 px-1 text-[11px] font-semibold tracking-[0.05em] text-fg-3 uppercase">Devices</h3>
       <div className="divide-y divide-[var(--border)] overflow-visible rounded-xl border border-line bg-panel">
+        <PairRow manual />
+        {view.phones?.map((phone) => (
+          <Row key={phone.pair_id} title={phone.name} desc="Receives clips you send">
+            <Button size="sm" onClick={() => void run(() => syncApi.revokePhone(phone.pair_id, phone.device_id))}>Revoke</Button>
+          </Row>
+        ))}
         <Row
           title="Sync with my devices"
           desc={
@@ -141,7 +147,8 @@ function StatusLine({ view }: { view: SyncView }) {
   );
 }
 
-function PairRow() {
+function PairRow({ manual = false }: { manual?: boolean }) {
+  const [starting, setStarting] = useState(false);
   const [offer, setOffer] = useState<OfferView | null>(null);
   const [paired, setPaired] = useState<PairedNotice | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -151,7 +158,7 @@ function PairRow() {
   useEffect(() => {
     if (!offer) return;
     const t = window.setInterval(() => setNow(Date.now()), 1000);
-    const un = listen<PairedNotice>("sync-paired", (n) => {
+    const un = listen<PairedNotice>(manual ? "phone-paired" : "sync-paired", (n) => {
       setPaired(n);
       setOffer(null);
       refreshSync();
@@ -160,25 +167,29 @@ function PairRow() {
       window.clearInterval(t);
       un();
     };
-  }, [offer]);
+  }, [offer, manual]);
 
-  useEffect(() => () => void syncApi.cancelOffer().catch(() => undefined), []);
+  const cancelOffer = manual ? syncApi.cancelPhoneOffer : syncApi.cancelOffer;
+  useEffect(() => () => void cancelOffer().catch(() => undefined), [cancelOffer]);
 
   const start = async () => {
+    setStarting(true);
     try {
       setPaired(null);
       setCopied(false);
-      const o = await syncApi.createOffer();
+      const o = await (manual ? syncApi.createPhoneOffer() : syncApi.createOffer());
       setNow(Date.now());
       setOffer(o);
       setError(null);
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      setStarting(false);
     }
   };
   const close = () => {
     setOffer(null);
-    void syncApi.cancelOffer().catch(() => undefined);
+    void cancelOffer().catch(() => undefined);
   };
 
   const left = offer ? Math.max(0, offer.expires_at - now) : 0;
@@ -191,14 +202,14 @@ function PairRow() {
     <div className="px-4 py-3.5">
       <div className="flex items-center gap-6">
         <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-medium text-fg">Pair a phone</div>
+          <div className="text-[13px] font-medium text-fg">{manual ? "Send to my phone" : "Pair for history sync"}</div>
           <div className="mt-0.5 text-[12px] leading-[1.45] text-fg-3">
-            Open ClipTrail on your phone and scan the code. Both need to be on the same Wi-Fi.
+            {manual ? "Send selected text and links over Wi-Fi. Your existing history stays on this PC." : "Share eligible past and future clips with the phone."}
           </div>
         </div>
         {!offer && (
-          <Button size="sm" variant="primary" icon={QrCode} onClick={() => void start()}>
-            {paired ? "Pair another" : "Pair a phone"}
+          <Button size="sm" variant="primary" icon={QrCode} disabled={starting} onClick={() => void start()}>
+            {starting ? "Preparing pairing…" : manual ? "Pair a phone" : "Share history and pair"}
           </Button>
         )}
       </div>
@@ -266,9 +277,9 @@ function PairRow() {
                 {waitedLong && (
                   <>
                     {" "}
-                    Nothing yet? Check the phone is on the same Wi-Fi (guest networks often block this) and that
-                    this network is set to <span className="font-medium text-fg-2">Private</span> in Windows Settings ›
-                    Network &amp; internet.
+                    Nothing yet? Check the phone is on the same Wi-Fi (guest networks often block this). If Windows
+                    asks, approve ClipTrail's local-network firewall access; this also works when your phone hotspot is
+                    labelled <span className="font-medium text-fg-2">Public</span>.
                   </>
                 )}
               </span>
@@ -367,9 +378,11 @@ function PortRow({
         <span className="flex items-start gap-1.5">
           <ShieldCheck size={12.5} className="mt-[2px] shrink-0 text-success" />
           <span>
-            Windows asks once to let ClipTrail through the firewall: allow it on{" "}
-            <span className="font-medium text-fg-2">Private networks</span>. Paired devices only; every clip is
-            encrypted before it leaves this PC. Keys are kept in {view.status.keystore || "the system keychain"}.
+            The first phone pair asks Windows once to allow ClipTrail on your local network. That includes a phone
+            hotspot labelled <span className="font-medium text-fg-2">Public</span>; your Wi-Fi profile stays as it is.
+            The rule is limited to ClipTrail and local devices. Every clip is encrypted before it leaves this PC. Keys
+            are kept in{" "}
+            {view.status.keystore || "the system keychain"}.
           </span>
         </span>
       }

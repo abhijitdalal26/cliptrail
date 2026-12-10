@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { format, startOfDay } from "date-fns";
 import { AlertTriangle, CalendarDays, Flame, FolderInput, Keyboard, Pencil } from "lucide-react";
-import { api, errorMessage, isTauri, listen, onClipsChanged } from "../lib/api";
+import { api, errorMessage, isTauri, listen, onClipsChanged, type LockView } from "../lib/api";
 import { appName } from "../lib/apps";
 import { dayKey, plural } from "../lib/format";
 import { heatmapStart } from "../lib/heat";
@@ -16,6 +16,7 @@ import { RECENT_DAYS, type View } from "../lib/view";
 import { Button, Chip, Segmented } from "../components/ui";
 import { Toasts } from "../components/Toasts";
 import { Heatmap, HeatLegend } from "./Heatmap";
+import { LockScreen } from "./LockScreen";
 import { Preview } from "./Preview";
 import { SettingsDialog } from "./SettingsDialog";
 import { ShortcutsSheet } from "./ShortcutsSheet";
@@ -55,6 +56,7 @@ export function Dashboard() {
   const [pickerKey, setPickerKey] = useState("Ctrl+Shift+Space");
   const [backendError, setBackendError] = useState<string | null>(null);
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
+  const [lock, setLock] = useState<LockView | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
   const timeline = useRef<TimelineHandle>(null);
@@ -124,6 +126,7 @@ export function Dashboard() {
       })
       .catch(() => undefined);
     void api.backendStatus().then(setBackendError).catch(() => undefined);
+    void api.lockStatus().then(setLock).catch(() => undefined);
     if (isTauri) {
       void api
         .windowEffects()
@@ -145,21 +148,26 @@ export function Dashboard() {
     });
     const a = listen("capture-changed", (c: CaptureState) => setCapture(c));
     const b = listen("open-settings", () => setModal("settings"));
-    const c = listen("settings-changed", () =>
+    const c = listen("settings-changed", () => {
       void api
         .getSettings()
         .then((v) => {
           setPickerKey(v.settings.picker_shortcut);
           setHotkeyError(v.hotkey_error ?? null);
         })
-        .catch(() => undefined),
-    );
+        .catch(() => undefined);
+      void api.lockStatus().then(setLock).catch(() => undefined);
+    });
+    const d = listen("backend-changed", () => {
+      void api.backendStatus().then(setBackendError).catch(() => undefined);
+    });
     return () => {
       clearTimeout(t);
       un();
       a();
       b();
       c();
+      d();
     };
   }, [refreshAll]);
 
@@ -440,6 +448,17 @@ export function Dashboard() {
       </div>
     </div>
   );
+
+  if (lock?.state === "locked") {
+    return (
+      <LockScreen
+        onUnlocked={() => {
+          setLock({ ...lock, state: "unlocked" });
+          refreshAll();
+        }}
+      />
+    );
+  }
 
   return (
     <div className="flex h-full flex-col">

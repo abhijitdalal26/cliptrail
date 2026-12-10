@@ -115,8 +115,7 @@ impl Engine {
         let space = db
             .space()?
             .context("sync is not set up for this data dir")?;
-        let master = keystore
-            .get(MASTER_KEY)?
+        let master = crate::lock::ks_get(keystore, MASTER_KEY)?
             .context("the sync key is missing from the key store; reset sync and pair again")?;
         let master = SecretKey::from_slice(&master).context("sync key is corrupt")?;
         let pipeline = open_pipeline(data_dir)?;
@@ -242,6 +241,9 @@ impl Engine {
     /// store once they are safely sealed and queued.
     pub fn collect_local(&self) -> Result<(Vec<LocalEvent>, i64)> {
         let cursor = self.db.get_i64("journal_cursor")?;
+        if crate::manual_space(&self.space.space_id) {
+            return Ok((Vec::new(), cursor));
+        }
         let entries = self.pipeline.store().journal_since(cursor, JOURNAL_BATCH)?;
         let mut new_cursor = cursor;
         let mut out = Vec::new();
@@ -361,6 +363,16 @@ impl Engine {
     }
 
     pub fn apply_event(&self, event: &Event, from_device: &str) -> Result<Applied> {
+        if crate::manual_space(&self.space.space_id) {
+            anyhow::ensure!(
+                from_device == self.space.hub_device_id
+                    && matches!(event, Event::ClipAdded(c)
+                if matches!(c.kind, Kind::Text | Kind::Link)
+                && c.text.as_ref().is_some_and(|text| !text.is_empty() && text.len() <= crate::MAX_MANUAL_TEXT_BYTES)
+                && c.image.is_none() && c.files.is_empty() && c.html.is_none()),
+                "private phone pairing accepts only text and links"
+            );
+        }
         let hash = event.hash()?;
         let clock = self.db.clock(&hash)?;
         match event {

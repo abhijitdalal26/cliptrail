@@ -255,10 +255,17 @@ pub fn sync_revoke(device_id: String) -> CmdResult<()> {
 
 /// Pair with the hub in a scanned / pasted `cliptrail://pair?...` link.
 #[tauri::command]
-pub async fn sync_pair(uri: String) -> CmdResult<PairOutcome> {
+pub async fn sync_pair(uri: String, share_history: bool) -> CmdResult<PairOutcome> {
     let uri = uri.trim().to_owned();
     if !uri.starts_with("cliptrail://pair") {
         return Err("That isn't a ClipTrail pairing link (it starts with cliptrail://pair)".into());
+    }
+    let offer = clipd_sync::pairing::PairUri::parse(&uri)
+        .map_err(|_| "Invalid ClipTrail pairing link".to_string())?;
+    if share_history == offer.manual {
+        return Err(
+            "Pairing mode changed. Scan a new code and confirm the sharing setting.".into(),
+        );
     }
     let _guard = CTL.op.lock().await;
     let core = super::core()?;

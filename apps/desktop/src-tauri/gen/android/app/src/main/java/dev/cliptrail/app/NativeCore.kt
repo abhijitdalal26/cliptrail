@@ -1,6 +1,8 @@
 package dev.cliptrail.app
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
@@ -39,6 +41,18 @@ object NativeCore {
                 false
             }
             if (!ready) Log.e(TAG, "clip store unavailable")
+            if (ready) {
+                try {
+                    app.getSystemService(ConnectivityManager::class.java)
+                        .registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                            override fun onAvailable(network: Network) {
+                                reconnect()
+                            }
+                        })
+                } catch (e: RuntimeException) {
+                    Log.w(TAG, "network monitor unavailable: ${e.javaClass.simpleName}")
+                }
+            }
             return ready
         }
     }
@@ -67,6 +81,10 @@ object NativeCore {
 
     @JvmStatic
     private external fun nativeInit(dataDir: String, keysDir: String, deviceName: String): Boolean
+
+    /** Wake the existing retry loop after returning to the app or changing networks. */
+    @JvmStatic
+    external fun reconnect()
 
     /** Returns [STORED], [BUMPED], [SKIPPED] or [FAILED]. */
     @JvmStatic

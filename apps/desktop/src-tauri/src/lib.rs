@@ -13,6 +13,8 @@ mod assistants;
 mod commands;
 #[cfg(desktop)]
 mod fileproto;
+#[cfg(all(desktop, target_os = "windows"))]
+pub(crate) mod firewall;
 mod imageproto;
 mod maintenance;
 #[cfg(mobile)]
@@ -80,6 +82,12 @@ pub fn run_mcp() -> ! {
             std::process::exit(1)
         }
     }
+}
+
+/// `cliptrail --firewall-authorize-local`: short-lived elevated Windows helper.
+#[cfg(all(desktop, target_os = "windows"))]
+pub fn run_firewall_helper() -> Result<(), String> {
+    firewall::run_elevated_helper()
 }
 
 #[cfg(desktop)]
@@ -216,6 +224,11 @@ pub fn run() {
             commands::set_window_theme,
             commands::suspend_hotkeys,
             commands::backend_status,
+            commands::lock_status,
+            commands::lock_unlock,
+            commands::lock_enable,
+            commands::lock_change,
+            commands::lock_disable,
             commands::get_settings,
             commands::update_settings,
             sync::sync_status,
@@ -223,6 +236,10 @@ pub fn run() {
             sync::sync_set_port,
             sync::sync_restart,
             sync::sync_reconnect,
+            sync::phone_create_offer,
+            sync::phone_revoke,
+            sync::phone_cancel_offer,
+            sync::phone_send,
             sync::sync_create_offer,
             sync::sync_cancel_offer,
             sync::sync_revoke,

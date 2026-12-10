@@ -49,9 +49,9 @@
 <section class="hero">
   <div class="wrap">
     <div class="hero-copy">
-      <a class="badge" href="changelog.html"><span class="dot"></span>v0.1.9: collections and a security fix <span class="arrow">→</span></a>
+      <a class="badge" href="changelog.html"><span class="dot"></span>v0.2.0: Send to my phone <span class="arrow">→</span></a>
       <h1 class="h1">Your clipboard,<br><span class="grad">everywhere, forever.</span></h1>
-      <p class="lede">ClipTrail remembers everything you copy, knows what each thing is, and puts it one keystroke away. Pair your devices and your history follows you, end-to-end encrypted. Open source, no account, no tracking.</p>
+      <p class="lede">ClipTrail keeps a searchable clipboard history on your device. Choose whether to share an entire history with a paired device or send one selected item. Open source, no account, no telemetry.</p>
       <div class="hero-cta">
         <a class="btn btn-primary btn-lg" href="download.html" data-os-cta><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg><span data-os-cta-label>Download ClipTrail</span></a>
         <a class="btn btn-lg btn-ghost" href="https://github.com/abhijitdalal26/cliptrail"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.7 5.4-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>Star on GitHub</a>
@@ -175,7 +175,7 @@
       <div class="tile span-2">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3M21 14v.01M14 21h.01M17 21h4v-4"/></svg></span>
         <h3>Pair with a QR code</h3>
-        <p>Scan once and your devices share one history over your Wi-Fi, end-to-end encrypted. No account, no cloud.</p>
+        <p>Pair once to choose: sync eligible history between your devices, or keep histories separate and send individual items when you choose. Both use encrypted local-network connections.</p>
         <a class="more" href="#devices">Cross-device sync →</a>
       </div>
       <div class="tile span-2">
@@ -222,7 +222,7 @@
     <div class="section-head center">
       <span class="eyebrow">Cross-platform, cross-device</span>
       <h2 class="h2">Any device to any device.</h2>
-      <p class="lede">Each platform gets its own app on the same Rust core. Every app is fully useful on its own; pair another device when you have one and what you copy on one shows up in the history of the others.</p>
+      <p class="lede">Each platform gets its own app on the same Rust core. Keep every history separate by default, send selected items, or choose full-history sync when you want copies to appear across paired devices.</p>
     </div>
     <div class="flows">
       <div class="flow">
@@ -231,9 +231,9 @@
           <span class="wire"><span class="lock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="packet k-text"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg></span></span>
           <span class="device"><span class="dev-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18a8 8 0 0 1 16 0z"/><path d="M7.6 10.6 5.6 7.2M16.4 10.6l2-3.4"/><path d="M9 14.6h.01M15 14.6h.01"/></svg></span>Android</span>
         </div>
-        <h3>Copy on Windows, paste on your phone</h3>
-        <p>An address from an email on your laptop is in your phone's ClipTrail a moment later. Tap it to copy, then paste anywhere.</p>
-        <span class="chip chip-accent">Android app available</span>
+        <h3>Choose what reaches your phone</h3>
+        <p>In v0.2.0, pair once, select a text clip or link on Windows, and send it to Android. Existing desktop history stays on the PC.</p>
+        <span class="chip chip-accent">New in v0.2.0</span>
       </div>
       <div class="flow">
         <div class="flow-track" aria-hidden="true">
@@ -349,7 +349,9 @@
     <div class="faq">
       <details><summary>Is ClipTrail free?</summary><div class="a"><p>Yes. It's open source under the MIT license, with no account and no paid tier.</p></div></details>
       <details><summary>Does my clipboard leave my computer?</summary><div class="a"><p>Only if you pair another device, and then only as ciphertext to that device over your local network. There is no ClipTrail server and no telemetry.</p></div></details>
-      <details><summary>Is there an Android app?</summary><div class="a"><p>Yes, since v0.1.2. You save copies with one tap (a Quick Settings tile, an app icon shortcut, a widget or the share menu), and copies from your computer show up in its history on their own. It isn't on the Play Store: download the APK from this site and install it yourself. See <a href="docs/android.html">Android setup</a>.</p></div></details>
+      <details><summary>Is there an Android app?</summary><div class="a"><p>Yes. Save the current clipboard with a Quick Settings tile or use Share → ClipTrail. In full-history sync, eligible copies from the computer appear automatically; in the separate-send mode, only items you choose are sent. The APK is sideloaded, not on the Play Store. See <a href="docs/android.html">Android setup</a>.</p></div></details>
+      <details><summary>Will pairing send my old clips?</summary><div class="a"><p>No. <strong>Send to my phone</strong> creates a separate empty history. Only a text clip or link you select and send reaches the phone. Full-history sync is a separate setting that asks you to confirm sharing eligible history.</p></div></details>
+      <details><summary>Can ClipTrail work when my phone is the hotspot?</summary><div class="a"><p>Yes. When Windows asks the first time you pair, approve ClipTrail's local-network firewall permission. It is limited to ClipTrail and local devices, works when Windows labels the hotspot Public, and does not require changing the Wi-Fi profile.</p></div></details>
       <details><summary>Do I need two devices?</summary><div class="a"><p>No. Every app is fully useful on one device: history, search, the picker and smart actions all work offline. Pairing only adds devices when you have them.</p></div></details>
       <details><summary>Is it safe to copy passwords?</summary><div class="a"><p>Copies from password managers are ignored by default. Anything that looks like a one-time code, API key, private key or card number is masked, never searchable, never synced, and deleted after an hour (you can change that).</p></div></details>
     </div>

@@ -1,5 +1,7 @@
 # Cutting a release
 
+For published versions and installer downloads, see [GitHub Releases](https://github.com/abhijitdalal26/cliptrail/releases).
+
 1. Bump the version in `Cargo.toml` (`workspace.package.version`),
    `apps/desktop/src-tauri/tauri.conf.json` and `apps/desktop/package.json`.
    The Android versionCode is derived from it by the Tauri CLI.
@@ -23,11 +25,29 @@
 The APK is not on the Play Store; people install it directly. Android only
 installs an update signed with the **same** key, so losing the keystore
 means every user has to uninstall (losing their phone history) to move to a
-new one. Keep an offline backup of both files.
+new one. Keep an offline backup of both files. The repository's GitHub
+Actions secrets for Android signing and desktop updater signing are
+configured; never print or copy their values into logs.
 
 Local signed build: `apps/desktop/src-tauri/gen/android/keystore.properties`
 (gitignored) with `storeFile`, `storePassword`, `keyAlias`, `keyPassword`;
 then `pnpm tauri android build --apk --target aarch64` in `apps/desktop`.
+
+## v0.2.0 release checklist
+
+- [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass on the supported CI platforms.
+- [ ] `pnpm build` and `python site/_src/build.py` pass; generated site output matches the source.
+- [ ] Build the signed arm64 APK with the configured release keystore. Install it as an update over the existing ClipTrail app so Android verifies the signing key and preserves phone history.
+- [ ] On Windows, pair over the phone hotspot while its network profile remains Public. Approve the app-specific local-subnet firewall prompt, scan the QR, compare the check code, and confirm pairing imports zero existing history.
+- [ ] Send one selected text/link. Verify that item arrives on Android, a second unsent clip remains on Windows, and no unrelated history arrives.
+- [ ] Test Android Save clipboard, Share → ClipTrail, app resume and reconnect after a network change. Record device/OS and results.
+- [ ] Review release artifacts, checksums, updater signatures, docs, and the draft release before publishing.
+
+The release workflow creates a draft marked as a pre-release. After all
+gates pass, review the draft and remove the pre-release flag if the desktop
+auto-updater should offer it as the latest stable version. The GitHub
+SignPath organization variable is not currently configured, so Windows
+installers will be unsigned unless Windows signing is set up before release.
 
 ## macOS
 

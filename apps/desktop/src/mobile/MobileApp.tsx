@@ -31,7 +31,6 @@ import { Toasts } from "../components/Toasts";
 import { Preview } from "../dashboard/Preview";
 import { Timeline, type TimelineHandle } from "../dashboard/Timeline";
 import { MobileSettings } from "./MobileSettings";
-import { UpdateCard } from "./MobileUpdates";
 
 /** A kind, favorites, the clips from one device ("dev:<id>") or in one collection ("col:<id>"). */
 type Filter = "all" | "pinned" | Kind | `dev:${string}` | `col:${string}`;
@@ -328,7 +327,6 @@ export function MobileApp() {
           </span>
         </div>
       )}
-      {isAndroid && !filtered && <UpdateCard />}
       {setupNeeded && !filtered && (
         <button
           onClick={() => setSettings(true)}

@@ -22,6 +22,10 @@ pub trait KeyStore: Send + Sync {
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>>;
     fn set(&self, name: &str, value: &[u8]) -> Result<()>;
     fn delete(&self, name: &str) -> Result<()>;
+    /// Validate that enabling a lock covers every stored secret in this profile.
+    fn check_lock_coverage(&self, _names: &[&str]) -> Result<()> {
+        Ok(())
+    }
     /// Shown in `sync status`, e.g. "Windows Credential Manager".
     fn describe(&self) -> String;
 }
@@ -143,6 +147,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 ))]
 pub struct OsKeyStore {
     scope: String,
+    fallback: FileKeyStore,
 }
 
 #[cfg(all(
@@ -152,7 +157,7 @@ pub struct OsKeyStore {
 impl OsKeyStore {
     pub const SERVICE: &'static str = "ClipTrail";
 
-    pub fn new(scope: &str) -> Result<OsKeyStore> {
+    pub fn new(scope: &str, data_dir: &Path) -> Result<OsKeyStore> {
         static INIT: std::sync::OnceLock<std::result::Result<(), String>> =
             std::sync::OnceLock::new();
         INIT.get_or_init(|| {
@@ -172,6 +177,7 @@ impl OsKeyStore {
         .map_err(|e| anyhow::anyhow!("OS keychain unavailable: {e}"))?;
         Ok(OsKeyStore {
             scope: scope.to_owned(),
+            fallback: FileKeyStore::new(data_dir),
         })
     }
 
@@ -207,6 +213,17 @@ impl KeyStore for OsKeyStore {
         }
     }
 
+    fn check_lock_coverage(&self, names: &[&str]) -> Result<()> {
+        for name in names {
+            if self.fallback.get(name)?.is_some() {
+                anyhow::bail!(
+                    "This profile has keys in its fallback files. Its OS keychain lock cannot protect those files."
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn describe(&self) -> String {
         #[cfg(target_os = "windows")]
         return "Windows Credential Manager".into();
@@ -229,23 +246,26 @@ const LOCAL_DBS: &[&str] = &[clipd_core::pipeline::DB_FILE, crate::engine::SYNC_
 /// a keychain that's unavailable can't lead to a second key and an
 /// unreadable history; that case is an error instead.
 pub fn unlock_data_dir(data_dir: &Path, ks: &dyn KeyStore) -> Result<()> {
-    let key = match ks.get(DB_KEY)? {
+    let key = match crate::lock::ks_get(ks, DB_KEY)? {
         Some(k) => k,
         // Created while the keychain was unavailable (see default_keystore).
-        None => match FileKeyStore::new(data_dir).get(DB_KEY)? {
-            Some(k) => k,
-            None => {
-                if clipd_core::dbkey::any_encrypted(data_dir, LOCAL_DBS) {
-                    anyhow::bail!(
-                        "your clip history is encrypted but its key isn't in {}",
-                        ks.describe()
-                    );
+        None => {
+            let file_ks = FileKeyStore::new(data_dir);
+            match crate::lock::ks_get(&file_ks, DB_KEY)? {
+                Some(k) => k,
+                None => {
+                    if clipd_core::dbkey::any_encrypted(data_dir, LOCAL_DBS) {
+                        anyhow::bail!(
+                            "your clip history is encrypted but its key isn't in {}",
+                            ks.describe()
+                        );
+                    }
+                    let k = crate::crypto::random_bytes::<32>();
+                    crate::lock::ks_set(ks, DB_KEY, &k).context("save the database key")?;
+                    k.to_vec()
                 }
-                let k = crate::crypto::random_bytes::<32>();
-                ks.set(DB_KEY, &k).context("save the database key")?;
-                k.to_vec()
             }
-        },
+        }
     };
     let key: clipd_core::dbkey::DbKey = key
         .as_slice()
@@ -265,7 +285,7 @@ pub fn default_keystore(data_dir: &Path, device_id: &str) -> Arc<dyn KeyStore> {
         any(target_os = "windows", target_os = "macos")
     ))]
     if !force_file {
-        match OsKeyStore::new(device_id) {
+        match OsKeyStore::new(device_id, data_dir) {
             Ok(s) => return Arc::new(s),
             Err(e) => tracing::warn!("{e:#}; falling back to a key file"),
         }
@@ -277,6 +297,24 @@ pub fn default_keystore(data_dir: &Path, device_id: &str) -> Arc<dyn KeyStore> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(
+        feature = "os-keychain",
+        any(target_os = "windows", target_os = "macos")
+    ))]
+    #[test]
+    fn os_lock_requires_all_profile_secrets_to_be_covered() {
+        let dir = std::env::temp_dir().join(format!("clipd-coverage-{}", ulid::Ulid::generate()));
+        let ks = OsKeyStore {
+            scope: String::from("test"),
+            fallback: FileKeyStore::new(&dir),
+        };
+        ks.check_lock_coverage(&[DB_KEY]).unwrap();
+        ks.fallback.set(DB_KEY, &[3; 32]).unwrap();
+        assert!(ks.check_lock_coverage(&[DB_KEY]).is_err());
+        assert_eq!(ks.fallback.get(DB_KEY).unwrap().unwrap(), [3; 32]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn file_store_roundtrip() {

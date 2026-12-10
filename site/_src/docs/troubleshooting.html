@@ -45,8 +45,7 @@ desc: Fixes for common {{B}} problems: hotkey conflicts, paste-back not working,
 <ol>
   <li><strong>Same network?</strong> Both devices must be on the same Wi-Fi or LAN. Mobile data, a different Wi-Fi band on a separate network, or a guest network won't work.</li>
   <li><strong>Hub running?</strong> Settings → Devices on the hub should say <em>Ready on 192.168.x.x:47821</em>. If it says <em>Not running</em>, click <strong>Retry</strong>. Another program, or <code>clipd sync host</code>, may be using the port; change it under <em>Network → Port</em>.</li>
-  <li><strong>Windows firewall:</strong> allow {{B}} on <strong>Private networks</strong>: <em>Windows Security → Firewall &amp; network protection → Allow an app through firewall</em>.</li>
-  <li><strong>Network set to Public:</strong> Windows blocks incoming connections on Public networks. <em>Settings → Network &amp; internet → Wi-Fi → your network → Network profile type → Private</em>.</li>
+  <li><strong>Windows firewall:</strong> when pairing, approve ClipTrail's local network permission. This also covers a phone hotspot that Windows labels Public. ClipTrail can repair the local block Windows creates when its original network prompt is dismissed. If your organization manages the firewall, ask your administrator about local network access for ClipTrail.</li>
   <li><strong>Wi-Fi client isolation:</strong> many office, hotel, café and guest networks stop devices from seeing each other ("AP isolation"). Use your home network, or a hotspot from a third device.</li>
   <li><strong>VPN:</strong> a VPN on either device can route local traffic away. Allow LAN access in the VPN's settings ("local network sharing") or pause it while pairing.</li>
   <li><strong>Laptop asleep:</strong> the hub must be awake. Devices catch up automatically when it wakes.</li>
