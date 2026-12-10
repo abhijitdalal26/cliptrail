@@ -11,11 +11,9 @@
 //!   wrapped `db-key` can't be swapped for a wrapped `master-key`.
 //!
 //! KEK = Argon2id(passphrase, salt); the passphrase is never stored.
-//! Secrets wrap under `store_key`, not the KEK, so changing or removing
-//! the passphrase rewrites exactly one keystore entry — a crash can't
-//! leave secrets sealed under a retired passphrase. Raw (unwrapped)
-//! entries still read fine, so stores that never enabled the lock are
-//! unaffected.
+//! Changing the passphrase rewrites just the lock entry. Enabling or
+//! disabling the lock also rewrites the secret entries. A successful
+//! unlock finishes wrapping any entries left raw by an interrupted change.
 //!
 //! All secret traffic should go through [`ks_get`]/[`ks_set`] instead of
 //! [`KeyStore::get`]/[`KeyStore::set`] so wrapping stays transparent.
@@ -60,8 +58,7 @@ struct Unlocked {
 }
 
 /// Locks this process has unlocked, one per data dir / lock entry.
-/// [`ks_get`] tries each store key; [`ks_set`] wraps with the most
-/// recently registered.
+/// Each access authenticates the target lock entry against these sessions.
 static UNLOCKED: Mutex<Vec<Unlocked>> = Mutex::new(Vec::new());
 
 fn unlocked() -> std::sync::MutexGuard<'static, Vec<Unlocked>> {
@@ -69,15 +66,33 @@ fn unlocked() -> std::sync::MutexGuard<'static, Vec<Unlocked>> {
 }
 
 fn register(kek: SecretKey, store_key: SecretKey) {
-    unlocked().push(Unlocked { kek, store_key });
+    let mut sessions = unlocked();
+    if !sessions.iter().any(|u| u.kek == kek) {
+        sessions.push(Unlocked { kek, store_key });
+    }
 }
 
 fn deregister(kek: &SecretKey) {
     unlocked().retain(|u| u.kek != *kek);
 }
 
-fn current_store_key() -> Option<SecretKey> {
-    unlocked().last().map(|u| u.store_key.clone())
+fn session_key(entry: &[u8]) -> Result<SecretKey> {
+    unlocked()
+        .iter()
+        .find_map(|u| open_lock_entry(&u.kek, entry).ok())
+        .ok_or_else(|| anyhow!("the key store is locked; unlock it first"))
+}
+
+// A prior enable or disable may have stopped between individual writes.
+// Finish wrapping before exposing the authenticated session to callers.
+fn finish_wrapping(ks: &dyn KeyStore, store_key: &SecretKey) -> Result<()> {
+    for name in SECRET_NAMES {
+        let Some(value) = ks.get(name)? else { continue };
+        if !is_wrapped(&value) {
+            ks.set(name, &wrap_secret(store_key, name, &value)?)?;
+        }
+    }
+    Ok(())
 }
 
 /// Lock state of a store.
@@ -237,6 +252,7 @@ fn unlock_inner(ks: &dyn KeyStore, passphrase: &str) -> Result<SecretKey> {
     let (salt, _, _) = parse_lock_entry(&raw)?;
     let kek = derive_kek(passphrase, &salt);
     let store_key = open_lock_entry(&kek, &raw)?;
+    finish_wrapping(ks, &store_key)?;
     register(kek.clone(), store_key);
     Ok(kek)
 }
@@ -267,18 +283,15 @@ pub fn enable(ks: &dyn KeyStore, passphrase: &str) -> Result<()> {
     if ks.get(LOCK_ENTRY)?.is_some() {
         bail!("the passphrase lock is already on");
     }
+    ks.check_lock_coverage(SECRET_NAMES)?;
     let salt: [u8; SALT_LEN] = random_bytes();
     let kek = derive_kek(passphrase, &salt);
     let store_key = SecretKey::generate();
     // Lock entry first: once it exists, ks_set wraps everything written.
     // A crash after this point still unlocks; raw secrets read through.
     ks.set(LOCK_ENTRY, &lock_entry_bytes(&kek, &salt, &store_key)?)?;
-    register(kek, store_key.clone());
-    for name in SECRET_NAMES {
-        if let Some(v) = ks_get(ks, name)? {
-            ks_set(ks, name, &v)?;
-        }
-    }
+    finish_wrapping(ks, &store_key)?;
+    register(kek, store_key);
     Ok(())
 }
 
@@ -325,29 +338,23 @@ pub fn disable(ks: &dyn KeyStore, passphrase: &str) -> Result<()> {
     Ok(())
 }
 
-/// [`KeyStore::get`] that unwraps locked secrets. Raw entries pass
-/// through, so unlocked stores behave exactly as before.
+/// Read raw entries from an unprotected store or authenticate and unwrap
+/// entries from the matching protected store.
 pub fn ks_get(ks: &dyn KeyStore, name: &str) -> Result<Option<Vec<u8>>> {
-    let Some(raw) = ks.get(name)? else {
-        return Ok(None);
+    let Some(entry) = ks.get(LOCK_ENTRY)? else {
+        return ks.get(name);
     };
-    if !is_wrapped(&raw) {
-        return Ok(Some(raw));
-    }
-    for u in unlocked().iter() {
-        if let Ok(pt) = open_secret(&u.store_key, name, &raw) {
-            return Ok(Some(pt));
-        }
-    }
-    bail!("the key store is locked; unlock it with your ClipTrail passphrase")
+    let key = session_key(&entry)?;
+    ks.get(name)?
+        .map(|raw| open_secret(&key, name, &raw))
+        .transpose()
 }
 
 /// [`KeyStore::set`] that wraps secrets while the lock is on. Refuses to
 /// write a raw secret into a locked store this process hasn't unlocked.
 pub fn ks_set(ks: &dyn KeyStore, name: &str, value: &[u8]) -> Result<()> {
-    if ks.get(LOCK_ENTRY)?.is_some() {
-        let store_key = current_store_key()
-            .ok_or_else(|| anyhow!("the key store is locked; unlock it first"))?;
+    if let Some(entry) = ks.get(LOCK_ENTRY)? {
+        let store_key = session_key(&entry)?;
         return ks.set(name, &wrap_secret(&store_key, name, value)?);
     }
     ks.set(name, value)
@@ -411,6 +418,33 @@ mod tests {
         ks_set(&ks, "new-key", &[5u8; 32]).unwrap();
         assert!(is_wrapped(&raw(&ks, "new-key")));
         assert_eq!(ks_get(&ks, "new-key").unwrap().unwrap(), vec![5u8; 32]);
+    }
+
+    #[test]
+    fn profiles_select_their_own_keys() {
+        let _g = SERIAL.lock().unwrap();
+        let a = seeded();
+        let b = seeded();
+        enable(&a, "first").unwrap();
+        enable(&b, "second").unwrap();
+        ks_set(&a, DB_KEY, &[8; 32]).unwrap();
+        unlocked().clear();
+        unlock(&a, "first").unwrap();
+        assert_eq!(ks_get(&a, DB_KEY).unwrap().unwrap(), [8; 32]);
+        assert!(ks_set(&b, DB_KEY, &[7; 32]).is_err());
+    }
+
+    #[test]
+    fn unlock_finishes_partial_key_migration() {
+        let _g = SERIAL.lock().unwrap();
+        let ks = seeded();
+        enable(&ks, "pass").unwrap();
+        unlocked().clear();
+        ks.set(DB_KEY, &[1; 32]).unwrap();
+        assert!(ks_get(&ks, DB_KEY).is_err());
+        unlock(&ks, "pass").unwrap();
+        assert!(is_wrapped(&raw(&ks, DB_KEY)));
+        assert_eq!(ks_get(&ks, DB_KEY).unwrap().unwrap(), [1; 32]);
     }
 
     #[test]

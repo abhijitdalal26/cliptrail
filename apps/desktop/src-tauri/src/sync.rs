@@ -29,6 +29,8 @@ enum Running {
 #[derive(Default)]
 pub struct SyncState {
     running: Mutex<Option<Running>>,
+    manual: Mutex<HashMap<String, HubHandle>>,
+    pending_phone: Mutex<Option<String>>,
     error: Mutex<Option<String>>,
     keystore: Mutex<Option<Arc<dyn KeyStore>>>,
     /// Serializes start/stop.
@@ -39,6 +41,7 @@ pub struct SyncState {
 #[derive(Serialize)]
 pub struct SyncView {
     enabled: bool,
+    phones: Vec<Phone>,
     port: u16,
     status: SyncStatus,
     /// Why the hub isn't running, if it should be.
@@ -62,7 +65,139 @@ fn keystore(app: &AppHandle) -> CmdResult<Arc<dyn KeyStore>> {
 /// Start sync at launch when enabled.
 pub fn start_if_enabled(app: &AppHandle) {
     let app = app.clone();
-    tauri::async_runtime::spawn(async move { restart(&app).await });
+    tauri::async_runtime::spawn(async move {
+        restart(&app).await;
+        if let Err(error) = restore_phones(&app).await {
+            tracing::warn!("phone pairing restore failed: {error}");
+        }
+        emit_changed(&app);
+    });
+}
+
+#[derive(Serialize)]
+struct Phone {
+    pair_id: String,
+    device_id: String,
+    name: String,
+}
+
+fn phones(sync: &SyncState) -> CmdResult<Vec<Phone>> {
+    let mut phones = Vec::new();
+    for (pair_id, hub) in lock(&sync.manual).iter() {
+        let status = hub.status().map_err(|e| format!("{e:#}"))?;
+        for device in status
+            .devices
+            .into_iter()
+            .filter(|d| !d.is_self && d.revoked_at.is_none())
+        {
+            phones.push(Phone {
+                pair_id: pair_id.clone(),
+                device_id: device.id,
+                name: device.name,
+            });
+        }
+    }
+    phones.sort_by(|a, b| a.pair_id.cmp(&b.pair_id));
+    Ok(phones)
+}
+
+fn track_phone(app: &AppHandle, hub: HubHandle) {
+    forward_notices(app.clone(), hub.subscribe(), true);
+    lock(&app.state::<SyncState>().manual).insert(hub.space_id().to_owned(), hub);
+}
+
+async fn restore_phones(app: &AppHandle) -> CmdResult<()> {
+    let ks = keystore(app)?;
+    let dd = app.state::<AppState>().data_dir.clone();
+    for id in clipd_sync::manual::list(&dd, &*ks).map_err(|e| format!("{e:#}"))? {
+        match clipd_sync::manual::start(&dd, ks.clone(), &id).await {
+            Ok(hub) => track_phone(app, hub),
+            Err(error) => tracing::warn!("couldn't start phone pairing: {error}"),
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn phone_create_offer(app: AppHandle) -> CmdResult<OfferView> {
+    let dd = app.state::<AppState>().data_dir.clone();
+    let sync = app.state::<SyncState>();
+    let _guard = sync.op.lock().await;
+    close_pending_phone(&sync).await;
+    #[cfg(target_os = "windows")]
+    crate::firewall::ensure_local_network_access().await?;
+    let (hub, offer) = clipd_sync::manual::create(&dd, keystore(&app)?)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let id = hub.space_id().to_string();
+    *lock(&sync.pending_phone) = Some(id.clone());
+    track_phone(&app, hub);
+    let expires_at = offer.expires_at;
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        tokio::time::sleep(std::time::Duration::from_millis(
+            expires_at.saturating_sub(now).max(0) as u64,
+        ))
+        .await;
+        let sync = handle.state::<SyncState>();
+        let _guard = sync.op.lock().await;
+        if lock(&sync.pending_phone).as_ref() == Some(&id) {
+            close_pending_phone(&sync).await;
+        }
+    });
+    Ok(offer)
+}
+
+async fn close_pending_phone(sync: &SyncState) {
+    let Some(id) = lock(&sync.pending_phone).take() else {
+        return;
+    };
+    let unused = {
+        let mut hubs = lock(&sync.manual);
+        hubs.get(&id)
+            .is_some_and(|hub| {
+                hub.cancel_offers();
+                hub.status()
+                    .is_ok_and(|s| s.devices.iter().all(|d| d.is_self))
+            })
+            .then(|| hubs.remove(&id))
+            .flatten()
+    };
+    if let Some(hub) = unused {
+        hub.shutdown().await;
+    }
+}
+
+#[tauri::command]
+pub async fn phone_cancel_offer(app: AppHandle) {
+    let sync = app.state::<SyncState>();
+    let _guard = sync.op.lock().await;
+    close_pending_phone(&sync).await;
+}
+
+#[tauri::command]
+pub fn phone_send(app: AppHandle, pair_id: String, clip_id: String) -> CmdResult<()> {
+    let sync = app.state::<SyncState>();
+    let hubs = lock(&sync.manual);
+    let hub = hubs
+        .get(&pair_id)
+        .ok_or("Pair your phone in Settings › Devices first")?;
+    hub.send_clip(&app.state::<AppState>().data_dir, &clip_id)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn phone_revoke(app: AppHandle, pair_id: String, device_id: String) -> CmdResult<()> {
+    let sync = app.state::<SyncState>();
+    let hubs = lock(&sync.manual);
+    let hub = hubs.get(&pair_id).ok_or("Unknown phone")?;
+    hub.revoke(&device_id).map_err(|e| format!("{e:#}"))?;
+    emit_changed(&app);
+    Ok(())
 }
 
 /// A clip was just captured: publish it now instead of on the next poll.
@@ -107,7 +242,7 @@ async fn restart(app: &AppHandle) {
                 Running::Client(c) => c.subscribe(),
             };
             *lock(&sync.running) = Some(running);
-            forward_notices(app.clone(), notices);
+            forward_notices(app.clone(), notices, false);
         }
         Err(e) => {
             tracing::warn!("sync not started: {e}");
@@ -156,7 +291,11 @@ async fn start(app: &AppHandle, port: u16) -> CmdResult<Running> {
     Ok(Running::Hub(h))
 }
 
-fn forward_notices(app: AppHandle, mut rx: tokio::sync::broadcast::Receiver<SyncNotice>) {
+fn forward_notices(
+    app: AppHandle,
+    mut rx: tokio::sync::broadcast::Receiver<SyncNotice>,
+    manual: bool,
+) {
     tauri::async_runtime::spawn(async move {
         use tokio::sync::broadcast::error::RecvError;
         loop {
@@ -168,7 +307,14 @@ fn forward_notices(app: AppHandle, mut rx: tokio::sync::broadcast::Receiver<Sync
                 }
                 Ok(SyncNotice::StatusChanged) => emit_changed(&app),
                 Ok(n @ SyncNotice::Paired { .. }) => {
-                    let _ = app.emit("sync-paired", &n);
+                    let _ = app.emit(
+                        if manual {
+                            "phone-paired"
+                        } else {
+                            "sync-paired"
+                        },
+                        &n,
+                    );
                     emit_changed(&app);
                 }
                 Ok(SyncNotice::Event { .. }) => {}
@@ -213,6 +359,7 @@ async fn view(app: &AppHandle) -> CmdResult<SyncView> {
         .collect();
     Ok(SyncView {
         enabled: settings.sync_enabled,
+        phones: phones(&sync)?,
         port: settings.sync_port,
         status,
         error: lock(&sync.error).clone(),
@@ -279,7 +426,9 @@ pub async fn sync_restart(app: AppHandle) -> CmdResult<SyncView> {
 }
 
 #[tauri::command]
-pub fn sync_create_offer(app: AppHandle) -> CmdResult<OfferView> {
+pub async fn sync_create_offer(app: AppHandle) -> CmdResult<OfferView> {
+    #[cfg(target_os = "windows")]
+    crate::firewall::ensure_local_network_access().await?;
     match &*lock(&app.state::<SyncState>().running) {
         Some(Running::Hub(h)) => Ok(h.create_offer()),
         Some(Running::Client(_)) => {

@@ -76,6 +76,7 @@ export interface RelayHello {
 }
 
 export interface SyncView {
+  phones?: { pair_id: string; device_id: string; name: string }[];
   enabled: boolean;
   port: number;
   status: SyncStatus;
@@ -134,11 +135,15 @@ export const syncApi = {
   restart: () => call<SyncView>("sync_restart"),
   /** Phone: try to reach the computer now instead of at the next retry (also looks for it on the Wi-Fi). */
   reconnect: () => call<SyncView>("sync_reconnect"),
+  cancelPhoneOffer: () => call<void>("phone_cancel_offer"),
+  createPhoneOffer: () => call<OfferView>("phone_create_offer"),
+  sendPhone: (pairId: string, clipId: string) => call<void>("phone_send", { pairId, clipId }),
+  revokePhone: (pairId: string, deviceId: string) => call<void>("phone_revoke", { pairId, deviceId }),
   createOffer: () => call<OfferView>("sync_create_offer"),
   cancelOffer: () => call<void>("sync_cancel_offer"),
   revoke: (deviceId: string) => call<void>("sync_revoke", { deviceId }),
   /** Phone: pair with the computer in a cliptrail://pair link. */
-  pair: (uri: string) => call<PairOutcome>("sync_pair", { uri }),
+  pair: (uri: string, shareHistory: boolean) => call<PairOutcome>("sync_pair", { uri, shareHistory }),
   /** Phone: leave the computer's sync (clips stay). True when it confirmed. */
   unpair: () => call<boolean>("sync_unpair"),
   /** Phone: download a synced image's full size. */
@@ -377,7 +382,7 @@ async function mockCall(cmd: string, a: Record<string, unknown>): Promise<unknow
         hub_device_id: MOCK_SELF,
         check_code: "4821",
         host: "192.168.1.23:47821",
-        backfilled: 12,
+        backfilled: a.shareHistory ? 12 : 0,
       } satisfies PairOutcome;
     }
     case "sync_unpair":
@@ -407,10 +412,11 @@ async function mockCall(cmd: string, a: Record<string, unknown>): Promise<unknow
       mock.view.status.port = Number(a.port);
       mock.view.status.hosts = [`192.168.1.23:${a.port}`];
       return mockView();
+    case "phone_create_offer":
     case "sync_create_offer":
       mock.offerCount++;
       return {
-        uri: `cliptrail://pair?v=1&h=192.168.1.23:${mock.view.port}&k=mockKey${mock.offerCount}&s=mockSecret&n=DESKTOP-MOCK`,
+        uri: `cliptrail://pair?v=${cmd === "phone_create_offer" ? 2 : 1}&h=192.168.1.23:${mock.view.port}&k=mockKey${mock.offerCount}&s=mockSecret&n=DESKTOP-MOCK`,
         expires_at: Date.now() + 10 * 60_000,
         hosts: mock.view.status.hosts,
         svg: mockQr(mock.offerCount),

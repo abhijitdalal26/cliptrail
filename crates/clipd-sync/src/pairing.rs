@@ -58,6 +58,7 @@ impl From<CryptoError> for PairError {
 /// What the QR code encodes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairUri {
+    pub manual: bool,
     /// `host:port` candidates (every private IPv4 of the hub).
     pub hosts: Vec<String>,
     pub hub_pub: [u8; 32],
@@ -69,7 +70,8 @@ pub struct PairUri {
 impl PairUri {
     pub fn to_uri(&self) -> String {
         format!(
-            "{URI_PREFIX}v={PAIR_VERSION}&h={}&k={}&s={}&n={}",
+            "{URI_PREFIX}v={}&h={}&k={}&s={}&n={}",
+            if self.manual { 2 } else { PAIR_VERSION },
             self.hosts.join(","),
             b64(&self.hub_pub),
             b64(&self.secret),
@@ -83,7 +85,16 @@ impl PairUri {
         for pair in q.split('&') {
             let (key, val) = pair.split_once('=').unwrap_or((pair, ""));
             match key {
-                "v" => v = val.parse::<u8>().ok(),
+                "v" => {
+                    if v.is_some() {
+                        return Err(PairError::BadUri);
+                    }
+                    v = Some(match val {
+                        "1" => PAIR_VERSION,
+                        "2" => 2,
+                        _ => return Err(PairError::BadUri),
+                    });
+                }
                 "h" => {
                     hosts = Some(
                         val.split(',')
@@ -98,11 +109,12 @@ impl PairUri {
                 _ => {}
             }
         }
-        if v != Some(PAIR_VERSION) {
+        if !matches!(v, Some(PAIR_VERSION | 2)) {
             return Err(PairError::BadUri);
         }
         let hosts = hosts.filter(|h| !h.is_empty()).ok_or(PairError::BadUri)?;
         Ok(PairUri {
+            manual: v == Some(2),
             hosts,
             hub_pub: k.ok_or(PairError::BadUri)?,
             secret: sec.ok_or(PairError::BadUri)?,
@@ -353,6 +365,7 @@ impl PairOffers {
         self.offers.retain(|o| now < o.expires_at + OFFER_TTL_MS);
         let secret = StaticSecret::from(random_bytes::<32>());
         let uri = PairUri {
+            manual: false,
             hosts,
             hub_pub: PublicKey::from(&secret).to_bytes(),
             secret: random_bytes(),

@@ -25,6 +25,14 @@ pub mod envelope;
 pub mod hub;
 pub mod keystore;
 pub mod lock;
+#[cfg(feature = "hub")]
+pub mod manual;
+
+pub const MAX_MANUAL_TEXT_BYTES: usize = 1024 * 1024;
+
+pub fn manual_space(id: &str) -> bool {
+    id.starts_with("manual-")
+}
 pub mod pairing;
 pub mod relay;
 pub mod relay_link;
@@ -216,6 +224,15 @@ pub(crate) fn client_enqueue(engine: &Engine, ev: &LocalEvent) -> Result<()> {
 /// Make this data dir the hub of a new space (or return the existing
 /// one). A new space shares the newest [`engine::BACKFILL_LIMIT`] clips.
 pub fn init_hub(data_dir: &Path, keystore: &dyn KeyStore, name: &str) -> Result<SpaceState> {
+    init_hub_with(data_dir, keystore, name, None)
+}
+
+fn init_hub_with(
+    data_dir: &Path,
+    keystore: &dyn KeyStore,
+    name: &str,
+    private: Option<(&str, SecretKey)>,
+) -> Result<SpaceState> {
     let db = open_db(data_dir)?;
     if let Some(s) = db.space()? {
         match s.role {
@@ -233,7 +250,9 @@ pub fn init_hub(data_dir: &Path, keystore: &dyn KeyStore, name: &str) -> Result<
     }
     let pipeline = open_pipeline(data_dir)?;
     let device_id = pipeline.config().device_id.clone();
-    let master = SecretKey::generate();
+    let (space_id, master) = private
+        .map(|(id, key)| (id.to_owned(), key))
+        .unwrap_or_else(|| (ulid::Ulid::generate().to_string(), SecretKey::generate()));
     lock::ks_set(keystore, MASTER_KEY, master.as_bytes()).context("store the sync key")?;
     let name = if name.trim().is_empty() {
         default_device_name()
@@ -242,7 +261,7 @@ pub fn init_hub(data_dir: &Path, keystore: &dyn KeyStore, name: &str) -> Result<
     };
     let space = SpaceState {
         role: Role::Hub,
-        space_id: ulid::Ulid::generate().to_string(),
+        space_id,
         device_id: device_id.clone(),
         device_name: name.clone(),
         hub_device_id: device_id.clone(),
@@ -267,6 +286,9 @@ pub fn init_hub(data_dir: &Path, keystore: &dyn KeyStore, name: &str) -> Result<
     drop((db, pipeline));
 
     let engine = Engine::open(data_dir, keystore)?;
+    if manual_space(&space.space_id) {
+        return Ok(space);
+    }
     let events = engine.backfill(engine::BACKFILL_LIMIT)?;
     let n = events.len();
     for ev in &events {

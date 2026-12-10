@@ -84,6 +84,7 @@ class MainActivity : TauriActivity() {
 
     override fun onResume() {
         super.onResume()
+        NativeCore.reconnect()
         readOnFocus = true
         if (Prefs.keepAlive(this) && !KeepAliveService.running) {
             Prefs.putState(this, "fgs.from_ui", KeepAliveService.start(this))
