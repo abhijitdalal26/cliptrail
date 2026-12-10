@@ -9,9 +9,9 @@
 
 **Find what you copied. Choose what you share.** ClipTrail is an open-source clipboard history with local search, automatic categories, and optional end-to-end encrypted sync on your local network.
 
-> **[Download ClipTrail v0.2.0](https://github.com/abhijitdalal26/cliptrail/releases/tag/v0.2.0)** for Windows, Linux, or Android. macOS support is experimental.
+> **[Download ClipTrail v0.2.1](https://github.com/abhijitdalal26/cliptrail/releases/tag/v0.2.1)** for Windows, Linux, or Android. macOS support is experimental.
 
-**New in v0.2.0.** It adds a separate **Send to my phone** flow for selected text and links. Pairing this way does not copy or sync existing history; only items you select and send leave the PC. Full history sync remains a separate, explicit choice.
+**New in v0.2.1.** It adds a separate **Send to my phone** flow for selected text and links. Pairing this way does not copy or sync existing history; only items you select and send leave the PC. Full history sync remains a separate, explicit choice.
 
 ## Install or build from source
 
@@ -45,7 +45,6 @@ Set `CLIPTRAIL_DATA_DIR` to keep a throwaway history while experimenting. The qu
 - Sorts clips into useful categories and lets you search by text, date, type, device and source app. Favorites and collections help keep important items close.
 - Opens a quick picker with **Ctrl+Shift+Space** so you can find and paste a previous clip without leaving the app you are using.
 - Syncs history between paired devices over your local network with end-to-end encryption. Pairing is explicit; there is no account or cloud history service.
-- Sends one selected text clip or link from Windows to a paired Android phone. This private send mode has its own encrypted space and starts empty.
 - Lets Android save the current clipboard when you ask, using the **Save clipboard** Quick Settings tile or **Share → Save to ClipTrail**. Android does not silently monitor the clipboard.
 - Excludes password managers by default, masks detected sensitive clips and deletes them after their configured expiry. Detection is a helpful safeguard, not a replacement for a password manager.
 - Uses no telemetry. Update checks are opt-in and updates are never installed without your confirmation.
@@ -55,7 +54,7 @@ Set `CLIPTRAIL_DATA_DIR` to keep a throwaway history while experimenting. The qu
 1. Install ClipTrail on your computer and open it. It stays in the tray while it records eligible copies.
 2. Copy normally. Open the dashboard to browse, favorite or organize a clip, or press **Ctrl+Shift+Space** to search and paste one from any app.
 3. On Android, open ClipTrail and save clipboard content with its tile, or use **Share → Save to ClipTrail** from another app.
-4. To send a PC item to Android, pair the phone once from **Settings → Devices → Send to my phone**. Scan the QR code and compare the short check code. Then select a text clip or link on Windows and choose **Send to my phone** in its preview.
+4. Open **Settings → Devices → Connect phone** on your computer. Scan the QR code in ClipTrail on Android and compare the check codes. Use **Share → ClipTrail** or **Save clipboard** on Android to add clips to the shared history.
 5. Both devices need to be reachable on the same Wi-Fi or phone hotspot for local transfer. On Windows, approve ClipTrail's one-time local-network firewall prompt; you do not need to change the network profile. The rule is limited to ClipTrail and local-subnet devices.
 
 The first pairing does not import history. Use **Sync with my devices → Share history and pair** only if you want to share eligible history and future clips.

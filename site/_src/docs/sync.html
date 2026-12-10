@@ -2,13 +2,7 @@ title: Sync your devices
 desc: Pair a phone or another computer with {{B}} by QR code. How LAN sync works, what's encrypted, firewall settings and how to revoke a device.
 ---
 <h1>Sync your devices</h1>
-<p class="doc-lede">On Windows, open Settings → Devices → Send to my phone to pair an Android phone for individual transfers on your LAN.</p>
-<ol>
-  <li>Choose <strong>Pair a phone</strong>. Scan the code in ClipTrail on Android and choose <strong>Pair to receive clips</strong>.</li>
-  <li>Select a text clip or link in your Windows history. Choose <strong>Send to my phone</strong>, or the phone name if you have several.</li>
-  <li>Open the clip in your phone history and tap to copy it. An offline phone can receive queued clips when it reconnects.</li>
-</ol>
-<p>This mode shares only the items you select. For automatic two-way syncing, choose <strong>Pair for history sync</strong> and confirm <strong>Share history and pair</strong>. Full sync includes eligible existing clips on both devices. The guide below describes full sync. If your phone already uses full sync, unpair it before switching modes. Previously received clips stay on the phone.</p>
+<p class="doc-lede">Pair your devices once to sync eligible existing history and new clips over your local network with end-to-end encryption.</p>
 <div class="callout info">{{i:info}}<div><p><strong>Sync is optional.</strong> Every {{B}} app is fully useful on its own. Pair devices only if you have more than one. Pair your phone with the Android app, or another computer with the desktop app.</p></div></div>
 
 <h2 id="how">How it works</h2>
@@ -19,21 +13,21 @@ desc: Pair a phone or another computer with {{B}} by QR code. How LAN sync works
   <li><strong>History, not clipboard.</strong> A clip from another device appears in your timeline and picker; it doesn't silently replace what's on your clipboard. Pick it to paste it.</li>
 </ul>
 <figure>
-  <img class="only-light" src="{{R}}assets/screens/pairing-light.webp" width="1200" height="719" alt="Settings, Devices section: Sync with my devices is on, ready on 192.168.1.23:47821, with a pairing QR code and a Copy link button." loading="lazy">
-  <img class="only-dark" src="{{R}}assets/screens/pairing-dark.webp" width="1200" height="719" alt="Settings, Devices section: Sync with my devices is on, ready on 192.168.1.23:47821, with a pairing QR code and a Copy link button." loading="lazy">
+  <img class="only-light" src="{{R}}assets/screens/pairing-light.webp" width="1200" height="719" alt="Settings, Devices section: Encrypted sync is on, ready on 192.168.1.23:47821, with a pairing QR code and a Copy link button." loading="lazy">
+  <img class="only-dark" src="{{R}}assets/screens/pairing-dark.webp" width="1200" height="719" alt="Settings, Devices section: Encrypted sync is on, ready on 192.168.1.23:47821, with a pairing QR code and a Copy link button." loading="lazy">
   <figcaption>Settings → Devices, with a pairing code on screen.</figcaption>
 </figure>
 
 <h2 id="before">Before you start</h2>
 <ul>
   <li>Both devices are on the <strong>same Wi-Fi or LAN</strong>. Guest networks and some public or office networks block devices from talking to each other.</li>
-  <li>On the hub computer, <strong>Sync with my devices</strong> is on in <a href="settings.html#devices">Settings → Devices</a> (it's on by default). The status line should read <em>Ready on 192.168.x.x:47821</em>.</li>
+  <li>On the hub computer, <strong>Encrypted sync</strong> is on in <a href="settings.html#devices">Settings → Devices</a> (it's on by default). The status line should read <em>Ready on 192.168.x.x:47821</em>.</li>
   <li><strong>Windows:</strong> the first time you pair, approve ClipTrail's one-time local-network firewall permission. It supports phone hotspots even when Windows labels them <em>Public</em>; you do not need to change the Wi-Fi profile. See <a href="#firewall">firewall</a> below.</li>
 </ul>
 
 <h2 id="pair-phone">Pair a phone</h2>
 <ol class="steps-list">
-  <li>On your computer, open <strong>Settings → Devices</strong> and choose <strong>Share history and pair</strong>. A QR code appears. It works once and expires after 10 minutes.</li>
+  <li>On your computer, open <strong>Settings → Devices</strong> and choose <strong>Connect phone</strong>. A QR code appears. It works once and expires after 10 minutes.</li>
   <li>On your phone, open {{B}} and scan the code. (Android setup: <a href="android.html">Android setup</a>.)</li>
   <li>Both screens show a <strong>4-digit check code</strong>. Make sure they match. If they don't, revoke the device (below) and pair again.</li>
   <li>Done. The phone appears in the device list with a green dot while it's online.</li>
@@ -43,7 +37,7 @@ desc: Pair a phone or another computer with {{B}} by QR code. How LAN sync works
 <h2 id="pair-computer">Pair another computer</h2>
 <p>A computer can join another computer's hub. For now this is done with the <a href="cli.html#sync">clipd command-line tool</a>:</p>
 <ol class="steps-list">
-  <li>On the hub computer, open <strong>Settings → Devices → Pair for history sync</strong> and click <strong>Copy link</strong>. Send the <code>cliptrail://pair?…</code> link to the other computer (it's single-use and expires in 10 minutes).</li>
+  <li>On the hub computer, open <strong>Settings → Devices → Connect phone</strong> and click <strong>Copy link</strong>. Send the <code>cliptrail://pair?…</code> link to the other computer (it's single-use and expires in 10 minutes).</li>
   <li>On the other computer, quit {{B}} (tray → Quit). Because the app made that computer a hub of its own on first run, reset its sync state first. Your clips are kept:
 <pre><code>clipd sync reset
 clipd sync pair "cliptrail://pair?v=1&amp;h=…"</code></pre></li>
@@ -98,7 +92,7 @@ clipd sync pair "cliptrail://pair?v=1&amp;h=…"</code></pre></li>
 <ul>
   <li><strong>Status:</strong> the sidebar shows <em>Synced · N devices</em>; Settings → Devices lists each device with <em>Online now</em> or when it was last seen.</li>
   <li><strong>Revoke a device</strong> (on the hub): click <strong>Revoke</strong>, then <strong>Confirm revoke</strong>. Its access token stops working immediately and its connection is closed. Clips it already received stay on it; delete them there if needed. From a terminal: <code>clipd sync revoke &lt;device-id&gt;</code>.</li>
-  <li><strong>Turn sync off:</strong> switch off <strong>Sync with my devices</strong>. The hub stops and nothing listens on the network. Your history is untouched.</li>
+  <li><strong>Turn sync off:</strong> switch off <strong>Encrypted sync</strong>. The hub stops and nothing listens on the network. Your history is untouched.</li>
   <li><strong>Start over:</strong> <code>clipd sync reset</code> (with the app closed) forgets keys, devices and sync progress for this device, keeping all clips.</li>
 </ul>
 
