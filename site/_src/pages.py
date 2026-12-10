@@ -17,7 +17,7 @@ INDEX = r"""
 <section class="hero">
   <div class="wrap">
     <div class="hero-copy">
-      <a class="badge" href="{{R}}changelog.html"><span class="dot"></span>v0.2.0: Send to my phone <span class="arrow">→</span></a>
+      <a class="badge" href="{{R}}changelog.html"><span class="dot"></span>v0.2.1 · Encrypted sync <span class="arrow">→</span></a>
       <h1 class="h1">Your clipboard,<br><span class="grad">everywhere, forever.</span></h1>
       <p class="lede">{{B}} keeps a searchable clipboard history on your device. Choose whether to share an entire history with a paired device or send one selected item. Open source, no account, no telemetry.</p>
       <div class="hero-cta">
@@ -189,39 +189,36 @@ INDEX = r"""
   <div class="wrap">
     <div class="section-head center">
       <span class="eyebrow">Cross-platform, cross-device</span>
-      <h2 class="h2">Any device to any device.</h2>
-      <p class="lede">Each platform gets its own app on the same Rust core. Keep every history separate by default, send selected items, or choose full-history sync when you want copies to appear across paired devices.</p>
+      <h2 class="h2">One history across paired devices.</h2>
+      <p class="lede">Pair once to sync eligible existing history and new clips over your local network with end-to-end encryption.</p>
     </div>
     <div class="flows">
       <div class="flow">
         <div class="flow-track" aria-hidden="true">
+          <span class="device"><span class="dev-ico">{{i:android}}</span>Android</span>
+          <span class="wire"><span class="lock">{{i:lock}}</span><span class="packet k-text" style="animation-delay:0.0s">{{i:text}}</span></span>
           <span class="device"><span class="dev-ico">{{i:windows}}</span>Windows</span>
-          <span class="wire"><span class="lock">{{i:lock}}</span><span class="packet k-text">{{i:text}}</span></span>
-          <span class="device"><span class="dev-ico">{{i:android}}</span>Android</span>
         </div>
-        <h3>Choose what reaches your phone</h3>
-        <p>In v0.2.0, pair once, select a text clip or link on Windows, and send it to Android. Existing desktop history stays on the PC.</p>
-        <span class="chip chip-accent">New in v0.2.0</span>
+        <h3>Share a link from Android to Windows</h3>
+        <p>Use Share → ClipTrail or Save clipboard on Android. Find the clip in your Windows history.</p>
       </div>
       <div class="flow">
         <div class="flow-track" aria-hidden="true">
-          <span class="device"><span class="dev-ico">{{i:android}}</span>Android</span>
-          <span class="wire"><span class="lock">{{i:lock}}</span><span class="packet k-image" style="animation-delay:-1.1s">{{i:image}}</span></span>
-          <span class="device"><span class="dev-ico">{{i:apple}}</span>macOS</span>
-        </div>
-        <h3>An image from your phone on your Mac</h3>
-        <p>Screenshots and photos sync as full images (thumbnails first), so they're there when you sit down at your computer.</p>
-        <span class="chip chip-warn">macOS experimental</span>
-      </div>
-      <div class="flow">
-        <div class="flow-track" aria-hidden="true">
+          <span class="device"><span class="dev-ico">{{i:windows}}</span>Windows</span>
+          <span class="wire"><span class="lock">{{i:lock}}</span><span class="packet k-code" style="animation-delay:-1.1s">{{i:code}}</span></span>
           <span class="device"><span class="dev-ico">{{i:linux}}</span>Linux</span>
-          <span class="wire"><span class="lock">{{i:lock}}</span><span class="packet k-code" style="animation-delay:-2.2s">{{i:code}}</span></span>
+        </div>
+        <h3>Copy a command on Windows, find it on Linux</h3>
+        <p>Once paired, new clips appear in your Linux history automatically.</p>
+      </div>
+      <div class="flow">
+        <div class="flow-track" aria-hidden="true">
+          <span class="device"><span class="dev-ico">{{i:apple}}</span>macOS</span>
+          <span class="wire"><span class="lock">{{i:lock}}</span><span class="packet k-image" style="animation-delay:-2.2s">{{i:image}}</span></span>
           <span class="device"><span class="dev-ico">{{i:windows}}</span>Windows</span>
         </div>
-        <h3>Code from Linux, pasted on Windows</h3>
-        <p>That command from your Linux box is one hotkey away on your Windows laptop, still tagged with its language.</p>
-        <span class="chip chip-ok">Works today on your local network</span>
+        <h3>Copy a screenshot on macOS, find it on Windows</h3>
+        <p>Image previews sync first. macOS support is experimental.</p>
       </div>
     </div>
 
@@ -317,8 +314,8 @@ INDEX = r"""
     <div class="faq">
       <details><summary>Is {{B}} free?</summary><div class="a"><p>Yes. It's open source under the MIT license, with no account and no paid tier.</p></div></details>
       <details><summary>Does my clipboard leave my computer?</summary><div class="a"><p>Only if you pair another device, and then only as ciphertext to that device over your local network. There is no {{B}} server and no telemetry.</p></div></details>
-      <details><summary>Is there an Android app?</summary><div class="a"><p>Yes. Save the current clipboard with a Quick Settings tile or use Share → ClipTrail. In full-history sync, eligible copies from the computer appear automatically; in the separate-send mode, only items you choose are sent. The APK is sideloaded, not on the Play Store. See <a href="{{R}}docs/android.html">Android setup</a>.</p></div></details>
-      <details><summary>Will pairing send my old clips?</summary><div class="a"><p>No. <strong>Send to my phone</strong> creates a separate empty history. Only a text clip or link you select and send reaches the phone. Full-history sync is a separate setting that asks you to confirm sharing eligible history.</p></div></details>
+      <details><summary>Is there an Android app?</summary><div class="a"><p>Yes. Save the current clipboard with a Quick Settings tile or use Share → ClipTrail. Eligible clips from your paired computer appear automatically. The APK is sideloaded, not on the Play Store. See <a href="{{R}}docs/android.html">Android setup</a>.</p></div></details>
+      <details><summary>Will pairing sync my old clips?</summary><div class="a"><p>Yes. Connect phone syncs eligible existing history and new clips. Paired devices reconnect automatically when they can reach the computer again.</p></div></details>
       <details><summary>Can ClipTrail work when my phone is the hotspot?</summary><div class="a"><p>Yes. When Windows asks the first time you pair, approve ClipTrail's local-network firewall permission. It is limited to ClipTrail and local devices, works when Windows labels the hotspot Public, and does not require changing the Wi-Fi profile.</p></div></details>
       <details><summary>Do I need two devices?</summary><div class="a"><p>No. Every app is fully useful on one device: history, search, the picker and smart actions all work offline. Pairing only adds devices when you have them.</p></div></details>
       <details><summary>Is it safe to copy passwords?</summary><div class="a"><p>Copies from password managers are ignored by default. Anything that looks like a one-time code, API key, private key or card number is masked, never searchable, never synced, and deleted after an hour (you can change that).</p></div></details>
@@ -464,6 +461,13 @@ CHANGELOG = r"""
 </section>
 <section style="padding:16px 0 96px">
   <div class="wrap">
+    <div class="changelog-entry">
+      <div class="changelog-meta"><div class="ver">v0.2.1</div><span class="chip chip-accent">December 2026</span></div>
+      <div class="changelog-body">
+        <h3>One encrypted sync setup</h3>
+        <p>Connect your phone once to sync eligible existing history and new clips. Devices reconnect automatically on the local network.</p>
+      </div>
+    </div>
     <div class="changelog-entry">
       <div class="changelog-meta"><div class="ver">v0.2.0</div><span class="chip chip-accent">December 2026</span></div>
       <div class="prose">

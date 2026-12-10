@@ -49,7 +49,7 @@
 <section class="hero">
   <div class="wrap">
     <div class="hero-copy">
-      <a class="badge" href="changelog.html"><span class="dot"></span>v0.2.0: Send to my phone <span class="arrow">→</span></a>
+      <a class="badge" href="changelog.html"><span class="dot"></span>v0.2.1 · Encrypted sync <span class="arrow">→</span></a>
       <h1 class="h1">Your clipboard,<br><span class="grad">everywhere, forever.</span></h1>
       <p class="lede">ClipTrail keeps a searchable clipboard history on your device. Choose whether to share an entire history with a paired device or send one selected item. Open source, no account, no telemetry.</p>
       <div class="hero-cta">
@@ -221,39 +221,36 @@
   <div class="wrap">
     <div class="section-head center">
       <span class="eyebrow">Cross-platform, cross-device</span>
-      <h2 class="h2">Any device to any device.</h2>
-      <p class="lede">Each platform gets its own app on the same Rust core. Keep every history separate by default, send selected items, or choose full-history sync when you want copies to appear across paired devices.</p>
+      <h2 class="h2">One history across paired devices.</h2>
+      <p class="lede">Pair once to sync eligible existing history and new clips over your local network with end-to-end encryption.</p>
     </div>
     <div class="flows">
       <div class="flow">
         <div class="flow-track" aria-hidden="true">
+          <span class="device"><span class="dev-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18a8 8 0 0 1 16 0z"/><path d="M7.6 10.6 5.6 7.2M16.4 10.6l2-3.4"/><path d="M9 14.6h.01M15 14.6h.01"/></svg></span>Android</span>
+          <span class="wire"><span class="lock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="packet k-text" style="animation-delay:0.0s"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg></span></span>
           <span class="device"><span class="dev-ico"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5 10.5 4.4v7.1H3zM12 4.2 21 3v8.5h-9zM3 12.5h7.5v7.1L3 18.5zM12 12.5h9V21l-9-1.2z"/></svg></span>Windows</span>
-          <span class="wire"><span class="lock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="packet k-text"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg></span></span>
-          <span class="device"><span class="dev-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18a8 8 0 0 1 16 0z"/><path d="M7.6 10.6 5.6 7.2M16.4 10.6l2-3.4"/><path d="M9 14.6h.01M15 14.6h.01"/></svg></span>Android</span>
         </div>
-        <h3>Choose what reaches your phone</h3>
-        <p>In v0.2.0, pair once, select a text clip or link on Windows, and send it to Android. Existing desktop history stays on the PC.</p>
-        <span class="chip chip-accent">New in v0.2.0</span>
+        <h3>Share a link from Android to Windows</h3>
+        <p>Use Share → ClipTrail or Save clipboard on Android. Find the clip in your Windows history.</p>
       </div>
       <div class="flow">
         <div class="flow-track" aria-hidden="true">
-          <span class="device"><span class="dev-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18a8 8 0 0 1 16 0z"/><path d="M7.6 10.6 5.6 7.2M16.4 10.6l2-3.4"/><path d="M9 14.6h.01M15 14.6h.01"/></svg></span>Android</span>
-          <span class="wire"><span class="lock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="packet k-image" style="animation-delay:-1.1s"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg></span></span>
-          <span class="device"><span class="dev-ico"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.4 12.7c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.4 1.2 9.8.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.1-.8 1.5 0 1.9.8 3.2.8 1.3 0 2.1-1.2 2.9-2.4.9-1.3 1.3-2.7 1.3-2.8 0 0-2.4-1-2.4-3.9ZM14.1 5.6c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.6 2.8-1.4Z"/></svg></span>macOS</span>
-        </div>
-        <h3>An image from your phone on your Mac</h3>
-        <p>Screenshots and photos sync as full images (thumbnails first), so they're there when you sit down at your computer.</p>
-        <span class="chip chip-warn">macOS experimental</span>
-      </div>
-      <div class="flow">
-        <div class="flow-track" aria-hidden="true">
+          <span class="device"><span class="dev-ico"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5 10.5 4.4v7.1H3zM12 4.2 21 3v8.5h-9zM3 12.5h7.5v7.1L3 18.5zM12 12.5h9V21l-9-1.2z"/></svg></span>Windows</span>
+          <span class="wire"><span class="lock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="packet k-code" style="animation-delay:-1.1s"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg></span></span>
           <span class="device"><span class="dev-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5c-2.1 0-3.4 1.8-3.4 4.1 0 1.3.3 2.1-.4 3.5-1.1 1.9-3 4.3-3 6.9 0 1 .3 1.7.9 2.2L5.4 21h3.4c.9.5 2 .8 3.2.8s2.3-.3 3.2-.8h3.4l-.7-1.8c.6-.5.9-1.2.9-2.2 0-2.6-1.9-5-3-6.9-.7-1.4-.4-2.2-.4-3.5 0-2.3-1.3-4.1-3.4-4.1Z"/><path d="M10.2 6.6h.01M13.8 6.6h.01"/><path d="m10.6 8.6 1.4.9 1.4-.9"/></svg></span>Linux</span>
-          <span class="wire"><span class="lock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="packet k-code" style="animation-delay:-2.2s"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg></span></span>
+        </div>
+        <h3>Copy a command on Windows, find it on Linux</h3>
+        <p>Once paired, new clips appear in your Linux history automatically.</p>
+      </div>
+      <div class="flow">
+        <div class="flow-track" aria-hidden="true">
+          <span class="device"><span class="dev-ico"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.4 12.7c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.4 1.2 9.8.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.1-.8 1.5 0 1.9.8 3.2.8 1.3 0 2.1-1.2 2.9-2.4.9-1.3 1.3-2.7 1.3-2.8 0 0-2.4-1-2.4-3.9ZM14.1 5.6c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.6 2.8-1.4Z"/></svg></span>macOS</span>
+          <span class="wire"><span class="lock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="packet k-image" style="animation-delay:-2.2s"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg></span></span>
           <span class="device"><span class="dev-ico"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5 10.5 4.4v7.1H3zM12 4.2 21 3v8.5h-9zM3 12.5h7.5v7.1L3 18.5zM12 12.5h9V21l-9-1.2z"/></svg></span>Windows</span>
         </div>
-        <h3>Code from Linux, pasted on Windows</h3>
-        <p>That command from your Linux box is one hotkey away on your Windows laptop, still tagged with its language.</p>
-        <span class="chip chip-ok">Works today on your local network</span>
+        <h3>Copy a screenshot on macOS, find it on Windows</h3>
+        <p>Image previews sync first. macOS support is experimental.</p>
       </div>
     </div>
 
@@ -349,8 +346,8 @@
     <div class="faq">
       <details><summary>Is ClipTrail free?</summary><div class="a"><p>Yes. It's open source under the MIT license, with no account and no paid tier.</p></div></details>
       <details><summary>Does my clipboard leave my computer?</summary><div class="a"><p>Only if you pair another device, and then only as ciphertext to that device over your local network. There is no ClipTrail server and no telemetry.</p></div></details>
-      <details><summary>Is there an Android app?</summary><div class="a"><p>Yes. Save the current clipboard with a Quick Settings tile or use Share → ClipTrail. In full-history sync, eligible copies from the computer appear automatically; in the separate-send mode, only items you choose are sent. The APK is sideloaded, not on the Play Store. See <a href="docs/android.html">Android setup</a>.</p></div></details>
-      <details><summary>Will pairing send my old clips?</summary><div class="a"><p>No. <strong>Send to my phone</strong> creates a separate empty history. Only a text clip or link you select and send reaches the phone. Full-history sync is a separate setting that asks you to confirm sharing eligible history.</p></div></details>
+      <details><summary>Is there an Android app?</summary><div class="a"><p>Yes. Save the current clipboard with a Quick Settings tile or use Share → ClipTrail. Eligible clips from your paired computer appear automatically. The APK is sideloaded, not on the Play Store. See <a href="docs/android.html">Android setup</a>.</p></div></details>
+      <details><summary>Will pairing sync my old clips?</summary><div class="a"><p>Yes. Connect phone syncs eligible existing history and new clips. Paired devices reconnect automatically when they can reach the computer again.</p></div></details>
       <details><summary>Can ClipTrail work when my phone is the hotspot?</summary><div class="a"><p>Yes. When Windows asks the first time you pair, approve ClipTrail's local-network firewall permission. It is limited to ClipTrail and local devices, works when Windows labels the hotspot Public, and does not require changing the Wi-Fi profile.</p></div></details>
       <details><summary>Do I need two devices?</summary><div class="a"><p>No. Every app is fully useful on one device: history, search, the picker and smart actions all work offline. Pairing only adds devices when you have them.</p></div></details>
       <details><summary>Is it safe to copy passwords?</summary><div class="a"><p>Copies from password managers are ignored by default. Anything that looks like a one-time code, API key, private key or card number is masked, never searchable, never synced, and deleted after an hour (you can change that).</p></div></details>
