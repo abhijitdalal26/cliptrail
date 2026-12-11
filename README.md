@@ -11,7 +11,7 @@
 
 > **[Download ClipTrail v0.2.1](https://github.com/abhijitdalal26/cliptrail/releases/tag/v0.2.1)** for Windows, Linux, or Android. macOS support is experimental.
 
-**New in v0.2.1.** It adds a separate **Send to my phone** flow for selected text and links. Pairing this way does not copy or sync existing history; only items you select and send leave the PC. Full history sync remains a separate, explicit choice.
+**New in v0.2.1.** Open **Settings → Devices → Connect phone** to sync eligible existing history and new clips in both directions with end-to-end encryption. Paired devices reconnect automatically on your local network.
 
 ## Install or build from source
 
