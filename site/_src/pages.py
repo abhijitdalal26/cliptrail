@@ -190,17 +190,17 @@ INDEX = r"""
     <div class="section-head center">
       <span class="eyebrow">Cross-platform, cross-device</span>
       <h2 class="h2">One history across paired devices.</h2>
-      <p class="lede">Pair once to sync eligible existing history and new clips over your local network with end-to-end encryption.</p>
+      <p class="lede">Pair once to sync eligible existing history and new clips in both directions over your local network with end-to-end encryption.</p>
     </div>
     <div class="flows">
       <div class="flow">
         <div class="flow-track" aria-hidden="true">
-          <span class="device"><span class="dev-ico">{{i:android}}</span>Android</span>
-          <span class="wire"><span class="lock">{{i:lock}}</span><span class="packet k-text" style="animation-delay:0.0s">{{i:text}}</span></span>
           <span class="device"><span class="dev-ico">{{i:windows}}</span>Windows</span>
+          <span class="wire"><span class="lock">{{i:lock}}</span><span class="packet k-text" style="animation-delay:0.0s">{{i:text}}</span></span>
+          <span class="device"><span class="dev-ico">{{i:android}}</span>Android</span>
         </div>
-        <h3>Share a link from Android to Windows</h3>
-        <p>Use Share → ClipTrail or Save clipboard on Android. Find the clip in your Windows history.</p>
+        <h3>Copy a link on Windows, find it on Android</h3>
+        <p>Links you copy on Windows appear in your phone history. To sync a clip back, use Share → ClipTrail or Save clipboard on Android.</p>
       </div>
       <div class="flow">
         <div class="flow-track" aria-hidden="true">

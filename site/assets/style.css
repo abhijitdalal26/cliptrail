@@ -365,7 +365,7 @@ kbd {
 .wire .packet {
   position: absolute; top: 50%; left: 0; transform: translate(-50%, -50%); display: grid; place-items: center;
   width: 26px; height: 26px; border-radius: 8px; background: var(--card); border: 1px solid var(--border); box-shadow: var(--shadow);
-  color: var(--c, var(--accent)); animation: travel 3.2s cubic-bezier(.6,0,.4,1) infinite;
+  color: var(--c, var(--accent)); animation: travel 3.2s cubic-bezier(.6,0,.4,1) infinite alternate;
 }
 .wire .packet svg { width: 14px; height: 14px; }
 .wire .lock { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 18px; height: 18px; border-radius: 6px; background: var(--bg); display: grid; place-items: center; color: var(--ok); }
