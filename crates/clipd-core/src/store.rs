@@ -54,7 +54,73 @@ const MIGRATIONS: &[&str] = &[
     crate::trash::SCHEMA_V3,
     crate::collections::SCHEMA_V4,
     "CREATE TABLE journal_progress (id INTEGER PRIMARY KEY CHECK(id=1), cursor INTEGER NOT NULL);",
+    SCHEMA_V6,
+    SCHEMA_V7,
 ];
+
+const SCHEMA_V7: &str = r#"
+CREATE INDEX clips_timeline ON clips(last_seen_at DESC, id DESC);
+DROP INDEX clips_last_seen;
+CREATE INDEX trash_timeline ON trash(deleted_at DESC, id DESC);
+DROP INDEX trash_deleted;
+
+-- UPDATE OF fires when a column occurs in SET, even if its value is identical.
+DROP TRIGGER clips_fts_au;
+CREATE TRIGGER clips_fts_au AFTER UPDATE OF text, files, source_app, masked ON clips
+WHEN new.masked IS NOT old.masked OR new.source_app IS NOT old.source_app
+  OR new.files IS NOT old.files OR new.text IS NOT old.text BEGIN
+    INSERT INTO clips_fts(clips_fts, rowid, text, files, source_app)
+    SELECT 'delete', old.pk, old.text, old.files, old.source_app WHERE old.masked = 0;
+    INSERT INTO clips_fts(rowid, text, files, source_app)
+    SELECT new.pk, new.text, new.files, new.source_app WHERE new.masked = 0;
+END;
+
+-- An exact, case-sensitive membership test for preview requests. The
+-- relation lives inside the same keyed DB. Trash/delete/restore and sync
+-- all go through the same triggers and transactional FK cascades.
+CREATE TABLE clip_paths (
+    path TEXT NOT NULL,
+    clip_pk INTEGER NOT NULL REFERENCES clips(pk) ON DELETE CASCADE,
+    PRIMARY KEY(path, clip_pk)
+) WITHOUT ROWID;
+CREATE INDEX clip_paths_by_clip ON clip_paths(clip_pk);
+INSERT OR IGNORE INTO clip_paths(path, clip_pk)
+    SELECT j.value, c.pk FROM clips c, json_each(c.files) j
+    WHERE c.masked = 0 AND c.files <> '[]' AND j.type = 'text';
+CREATE TRIGGER clip_paths_ai AFTER INSERT ON clips WHEN new.masked=0 AND new.files <> '[]' BEGIN
+    INSERT INTO clip_paths(path, clip_pk)
+    SELECT DISTINCT value, new.pk FROM json_each(new.files) WHERE type = 'text';
+END;
+CREATE TRIGGER clip_paths_au AFTER UPDATE OF files, masked ON clips
+WHEN new.files IS NOT old.files OR new.masked IS NOT old.masked BEGIN
+    DELETE FROM clip_paths WHERE clip_pk=old.pk;
+    INSERT INTO clip_paths(path, clip_pk)
+    SELECT DISTINCT value, new.pk FROM json_each(new.files) WHERE new.masked=0 AND type = 'text';
+END;
+"#;
+
+/// Old builds explicitly protected saved secrets. Preserve that decision,
+/// then start a one-hour grace period when the last protection is removed.
+/// New sensitive captures always carry an expiry and cannot be protected.
+const SCHEMA_V6: &str = r#"
+UPDATE clips SET expires_at = NULL
+ WHERE masked = 1 AND (pinned = 1 OR collection_id IS NOT NULL);
+CREATE TRIGGER saved_secret_released AFTER UPDATE OF pinned, collection_id ON clips
+WHEN new.masked = 1 AND new.expires_at IS NULL AND new.pinned = 0
+     AND new.collection_id IS NULL AND (old.pinned = 1 OR old.collection_id IS NOT NULL)
+BEGIN
+    UPDATE clips SET expires_at = CAST(unixepoch('subsec') * 1000 AS INTEGER) + 3600000
+     WHERE pk = new.pk;
+END;
+
+-- Enforce the deadline at read time even without a running maintenance thread.
+-- Restrict the exclusion set via clips_expires. This avoids loading each body
+-- to evaluate the deadline for otherwise covering timeline/count indexes.
+CREATE VIEW visible_clips AS SELECT * FROM clips WHERE pk NOT IN (
+    SELECT pk FROM clips WHERE expires_at IS NOT NULL AND masked = 1
+     AND expires_at <= CAST(unixepoch('subsec') * 1000 AS INTEGER)
+);
+"#;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE clips (
@@ -192,6 +258,22 @@ impl Store {
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
         migrate(&conn)?;
+        use rusqlite::functions::FunctionFlags;
+        conn.create_scalar_function(
+            "ct_contains",
+            2,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                type BoxError = Box<dyn std::error::Error + Send + Sync>;
+                let Ok(value) = ctx.get_raw(1).as_str() else {
+                    return Ok(false);
+                };
+                let matcher = ctx.get_or_create_aux(0, |arg| -> Result<_, BoxError> {
+                    Ok(literal(arg.as_str()?)?)
+                })?;
+                Ok(matcher.is_match(value))
+            },
+        )?;
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -289,7 +371,37 @@ impl Store {
     }
 
     pub fn list(&self, q: &ListQuery) -> Result<Vec<ClipSummary>> {
-        let mut sql = format!("SELECT {SUMMARY_COLS} FROM clips c WHERE 1 = 1");
+        Self::list_on(&self.conn(), q)
+    }
+
+    /// Interrupt only this query while holding the connection, and discard
+    /// stale queued work before it can begin scanning the history.
+    pub fn list_cancellable(
+        &self,
+        q: &ListQuery,
+        cancelled: impl Fn() -> bool + Send + 'static,
+    ) -> Result<Vec<ClipSummary>> {
+        if cancelled() {
+            bail!("Search superseded");
+        }
+        let mut conn = self.conn();
+        if cancelled() {
+            bail!("Search superseded");
+        }
+        conn.progress_handler(1000, Some(cancelled))?;
+        let result = Self::list_on(&conn, q);
+        conn.progress_handler(0, None::<fn() -> bool>)?;
+        result
+    }
+
+    fn list_on(conn: &Connection, q: &ListQuery) -> Result<Vec<ClipSummary>> {
+        let search = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let select = if search.is_some() {
+            "c.pk"
+        } else {
+            SUMMARY_COLS
+        };
+        let mut sql = format!("SELECT {select} FROM visible_clips c WHERE 1 = 1");
         let mut args: Vec<Value> = Vec::new();
 
         if let Some(kind) = q.kind {
@@ -322,8 +434,7 @@ impl Store {
         match (q.before, q.before_id.as_deref()) {
             (Some(before), Some(before_id)) => {
                 // Exact keyset: also continue past rows sharing the timestamp.
-                sql.push_str(" AND (c.last_seen_at < ? OR (c.last_seen_at = ? AND c.id < ?))");
-                args.push(Value::Integer(before));
+                sql.push_str(" AND (c.last_seen_at, c.id) < (?, ?)");
                 args.push(Value::Integer(before));
                 args.push(Value::Text(before_id.to_owned()));
             }
@@ -333,19 +444,28 @@ impl Store {
             }
             (None, _) => {}
         }
-        if let Some(search) = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            // Belt and braces: masked rows aren't indexed, and LIKE must skip them too.
+        if let Some(search) = search {
             sql.push_str(" AND c.masked = 0");
-            if search.chars().count() >= 3 {
+            // Use FTS to narrow ordinary queries, including JSON-escaped paths.
+            // A shared literal check also rejects hits in JSON punctuation and
+            // handles short strings, for which there is no trigram.
+            if search.chars().count() >= 3 && !search.contains('\0') {
                 sql.push_str(" AND c.pk IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)");
-                args.push(Value::Text(fts_phrase(search)));
-            } else {
-                // Trigrams can't match fewer than 3 chars: scan instead.
-                sql.push_str(" AND (c.text LIKE ? ESCAPE '\\' OR c.source_app LIKE ? ESCAPE '\\')");
-                let pattern = like_pattern(search);
-                args.push(Value::Text(pattern.clone()));
-                args.push(Value::Text(pattern));
+                let json = serde_json::to_string(search)?;
+                let escaped = &json[1..json.len() - 1];
+                let mut phrase = fts_phrase(search);
+                if escaped != search {
+                    phrase.push_str(" OR files : ");
+                    phrase.push_str(&fts_phrase(escaped));
+                }
+                args.push(Value::Text(phrase));
             }
+            sql.push_str(
+                " AND (ct_contains(?, c.text) OR ct_contains(?, c.source_app)
+                OR (c.files <> '[]' AND EXISTS (SELECT 1 FROM clip_paths paths
+                    WHERE paths.clip_pk = c.pk AND ct_contains(?, paths.path))))",
+            );
+            args.extend((0..3).map(|_| Value::Text(search.to_owned())));
         }
         // Timeline order even for searches: results line up with the history
         // the user scrolls, and keyset pagination via `before` stays valid.
@@ -353,15 +473,41 @@ impl Store {
         let limit = q.limit.unwrap_or(DEFAULT_LIST_LIMIT).min(MAX_LIST_LIMIT);
         args.push(Value::Integer(i64::from(limit)));
 
-        let conn = self.conn();
+        // Sort only keys when filtering. Read bodies for the selected page
+        // inside this single statement, never across IPC or in N+1 queries.
+        if search.is_some() {
+            sql = format!(
+                "WITH hits AS MATERIALIZED ({sql})
+                SELECT {SUMMARY_COLS}, c.text FROM hits JOIN clips c ON hits.pk = c.pk
+                ORDER BY c.last_seen_at DESC, c.id DESC"
+            );
+        }
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(args), summary_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut rows = stmt.query(params_from_iter(args))?;
+        let matcher = search.map(literal).transpose()?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let mut summary = summary_from_row(row)?;
+            if let Some(re) = &matcher {
+                let body = row.get_ref(SUMMARY_COL_COUNT)?.as_str_or_null()?;
+                summary.match_context = body
+                    .and_then(|s| excerpt("text", s, re))
+                    .or_else(|| {
+                        summary
+                            .source_app
+                            .as_deref()
+                            .and_then(|s| excerpt("source_app", s, re))
+                    })
+                    .or_else(|| summary.files.iter().find_map(|s| excerpt("files", s, re)));
+            }
+            out.push(summary);
+        }
+        Ok(out)
     }
 
     pub fn get(&self, id: &str) -> Result<Option<Clip>> {
         let sql = format!(
-            "SELECT {SUMMARY_COLS}, c.text, c.html, c.image_path FROM clips c WHERE c.id = ?1"
+            "SELECT {SUMMARY_COLS}, c.text, c.html, c.image_path FROM visible_clips c WHERE c.id = ?1"
         );
         Ok(self
             .conn()
@@ -381,7 +527,7 @@ impl Store {
     pub fn ids_with_prefix(&self, prefix: &str, limit: u32) -> Result<Vec<String>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id FROM clips WHERE id LIKE ?1 ESCAPE '\\' \
+            "SELECT id FROM visible_clips WHERE id LIKE ?1 ESCAPE '\\' \
              ORDER BY last_seen_at DESC LIMIT ?2",
         )?;
         let pattern = format!("{}%", like_escape(&prefix.to_uppercase()));
@@ -392,11 +538,13 @@ impl Store {
     /// Errors if no clip has this id.
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<()> {
         let n = self.conn().execute(
-            "UPDATE clips SET pinned = ?2 WHERE id = ?1",
+            "UPDATE clips SET pinned = ?2 WHERE id = ?1 AND (masked = 0 OR ?2 = 0)",
             params![id, pinned],
         )?;
         if n == 0 {
-            bail!("no clip with id {id}");
+            bail!(
+                "The clip no longer exists or cannot be added to favorites because it is sensitive"
+            );
         }
         Ok(())
     }
@@ -416,7 +564,7 @@ impl Store {
     /// app only previews files the user actually copied.
     pub fn has_file(&self, path: &str) -> Result<bool> {
         Ok(self.conn().query_row(
-            "SELECT EXISTS(SELECT 1 FROM clips, json_each(clips.files) WHERE json_each.value = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM clip_paths WHERE path = ?1)",
             [path],
             |r| r.get(0),
         )?)
@@ -444,19 +592,23 @@ impl Store {
 
     pub fn stats(&self) -> Result<Stats> {
         let conn = self.conn();
-        let total = conn.query_row("SELECT count(*) FROM clips", [], |r| r.get(0))?;
-        let pinned = conn.query_row("SELECT count(*) FROM clips WHERE pinned = 1", [], |r| {
-            r.get(0)
-        })?;
+        let total = conn.query_row("SELECT count(*) FROM visible_clips", [], |r| r.get(0))?;
+        let pinned = conn.query_row(
+            "SELECT count(*) FROM visible_clips WHERE pinned = 1",
+            [],
+            |r| r.get(0),
+        )?;
         let by_kind = conn
-            .prepare("SELECT kind, count(*) AS n FROM clips GROUP BY kind ORDER BY n DESC, kind")?
+            .prepare(
+                "SELECT kind, count(*) AS n FROM visible_clips GROUP BY kind ORDER BY n DESC, kind",
+            )?
             .query_map([], |r| {
                 Ok((kind_from_db(&r.get::<_, String>(0)?), r.get(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let top_apps = conn
             .prepare(
-                "SELECT source_app, count(*) AS n FROM clips WHERE source_app IS NOT NULL \
+                "SELECT source_app, count(*) AS n FROM visible_clips WHERE source_app IS NOT NULL \
                  GROUP BY source_app ORDER BY n DESC, source_app LIMIT 10",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -464,7 +616,7 @@ impl Store {
         let trashed = conn.query_row("SELECT count(*) FROM trash", [], |r| r.get(0))?;
         let by_device = conn
             .prepare(
-                "SELECT device_id, count(*) AS n FROM clips GROUP BY device_id                  ORDER BY n DESC, device_id",
+                "SELECT device_id, count(*) AS n FROM visible_clips GROUP BY device_id ORDER BY n DESC, device_id",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -483,7 +635,7 @@ impl Store {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT date(last_seen_at / 1000, 'unixepoch', 'localtime') AS day, count(*) \
-             FROM clips WHERE last_seen_at >= ?1 AND last_seen_at < ?2 \
+             FROM visible_clips WHERE last_seen_at >= ?1 AND last_seen_at < ?2 \
              GROUP BY day ORDER BY day",
         )?;
         let rows = stmt.query_map([from, to], |r| {
@@ -501,23 +653,15 @@ impl Store {
     }
 
     /// Like [`Store::prune_expired`], also returning how many rows went.
-    /// Pinned clips and clips in a collection are never pruned.
+    /// Favorites and collections protect ordinary clips from pruning.
     pub fn prune_expired_counted(&self, now: Millis) -> Result<(usize, Vec<String>)> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "DELETE FROM clips WHERE expires_at IS NOT NULL AND expires_at <= ?1 AND pinned = 0 \
-             AND collection_id IS NULL RETURNING image_path, thumb_path",
-        )?;
-        let pairs = stmt
-            .query_map([now], file_pair)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let count = pairs.len();
-        let paths = pairs
-            .into_iter()
-            .flat_map(|(a, b)| [a, b])
-            .flatten()
-            .collect();
-        Ok((count, paths))
+        delete_returning_paths(
+            &self.conn(),
+            "DELETE FROM clips WHERE expires_at IS NOT NULL AND expires_at <= ?1
+             AND (masked = 1 OR (pinned = 0 AND collection_id IS NULL))
+             RETURNING image_path, thumb_path",
+            [now],
+        )
     }
 
     /// Credit clips copied on device `from` to device `to` (the same phone
@@ -540,7 +684,7 @@ impl Store {
     pub fn source_apps(&self) -> Result<Vec<String>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT source_app FROM clips WHERE source_app IS NOT NULL \
+            "SELECT source_app FROM visible_clips WHERE source_app IS NOT NULL \
              GROUP BY source_app ORDER BY count(*) DESC, source_app",
         )?;
         let rows = stmt.query_map([], |r| r.get(0))?;
@@ -573,6 +717,7 @@ pub(crate) fn summary_from_row(r: &Row<'_>) -> rusqlite::Result<ClipSummary> {
     };
     let files: String = r.get(6)?;
     Ok(ClipSummary {
+        match_context: None,
         id: r.get(0)?,
         kind: kind_from_db(&r.get::<_, String>(1)?),
         subkind: r.get(2)?,
@@ -673,9 +818,23 @@ fn fts_phrase(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
 }
 
-/// `%s%` for LIKE with `\` as the escape character.
-fn like_pattern(s: &str) -> String {
-    format!("%{}%", like_escape(s))
+fn literal(search: &str) -> Result<regex::Regex, regex::Error> {
+    regex::RegexBuilder::new(&regex::escape(search))
+        .case_insensitive(true)
+        .build()
+}
+
+fn excerpt(field: &str, value: &str, re: &regex::Regex) -> Option<MatchContext> {
+    let hit = re.find(value)?;
+    let prefix = &value[..hit.start()];
+    let start = prefix.char_indices().rev().nth(63).map_or(0, |(i, _)| i);
+    Some(MatchContext {
+        field: field.to_owned(),
+        before: prefix[start..].to_owned(),
+        hit: hit.as_str().chars().take(128).collect(),
+        after: value[hit.end()..].chars().take(64).collect(),
+        line: (field == "text").then(|| 1 + prefix.bytes().filter(|b| *b == b'\n').count()),
+    })
 }
 
 /// Escape LIKE wildcards (`%`, `_`) and the escape char itself.
@@ -971,7 +1130,83 @@ mod tests {
     }
 
     #[test]
-    fn search_short_queries_use_like() {
+    fn search_excerpts_cover_unicode_paths_apps_and_long_text() {
+        let store = Store::open_in_memory().unwrap();
+        let mut c = text_clip(
+            "a",
+            &format!("{}\n<hello>界{}", "x".repeat(800), "長".repeat(500)),
+            1,
+        );
+        c.files = vec!["first".into(), r"C:\Folder\Ä猫%_".into()];
+        c.source_app = Some("Éditeur".into());
+        store.upsert(c).unwrap();
+        for (q, field) in [
+            ("猫", "files"),
+            ("ä猫", "files"),
+            ("ä猫%", "files"),
+            ("%_", "files"),
+            (r"r\Ä", "files"),
+            ("é", "source_app"),
+            ("ÉD", "source_app"),
+            ("éditeur", "source_app"),
+            ("<hello>", "text"),
+            ("界長", "text"),
+            (&*"長".repeat(300), "text"),
+        ] {
+            let rows = store
+                .list(&ListQuery {
+                    search: Some(q.to_owned()),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(rows.len(), 1, "{q}");
+            let ctx = rows[0].match_context.as_ref().unwrap();
+            assert_eq!(ctx.field, field);
+            assert_eq!(ctx.line, (field == "text").then_some(2));
+            assert!(
+                ctx.before.chars().count() <= 64
+                    && ctx.after.chars().count() <= 64
+                    && ctx.hit.chars().count() <= 128
+            );
+        }
+        assert!(search(&store, r#"",""#).is_empty());
+        assert!(
+            store
+                .get("a")
+                .unwrap()
+                .unwrap()
+                .summary
+                .match_context
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn superseded_scan_releases_connection() {
+        let s = Store::open_in_memory().unwrap();
+        for i in 0..200 {
+            s.upsert(text_clip(&i.to_string(), &format!("abc{i}"), i))
+                .unwrap();
+        }
+        let probes = std::sync::atomic::AtomicUsize::new(0);
+        let q = ListQuery {
+            search: Some("⊕".into()),
+            ..Default::default()
+        };
+        assert!(
+            s.list_cancellable(&q, move || probes
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                >= 2)
+                .is_err()
+        );
+        assert_eq!(
+            s.list(&ListQuery::default()).unwrap().len(),
+            DEFAULT_LIST_LIMIT as usize
+        );
+    }
+
+    #[test]
+    fn search_short_queries_are_literal() {
         let store = Store::open_in_memory().unwrap();
         store.upsert(text_clip("a", "50% off_today", 1)).unwrap();
         store.upsert(text_clip("b", "5000 offtoday", 2)).unwrap();
@@ -1019,12 +1254,88 @@ mod tests {
     }
 
     #[test]
+    fn masked_deadlines_block_reads_before_cleanup_even_if_protected() {
+        let store = Store::open_in_memory().unwrap();
+        let now = crate::now_millis();
+        for id in ["plain", "pin", "folder"] {
+            let mut c = text_clip(id, id, now);
+            c.kind = Kind::Sensitive;
+            c.masked = true;
+            c.expires_at = Some(now + 60_000);
+            store.upsert(c).unwrap();
+            assert!(store.get(id).unwrap().is_some());
+            assert!(store.set_pinned(id, true).is_err());
+        }
+        let conn = store.conn();
+        conn.execute_batch(
+            "INSERT INTO collections(id,name,position,created_at,updated_at) VALUES('test','test',1,1,1);"
+        ).unwrap();
+        drop(conn);
+        assert!(store.set_collection("folder", Some("test")).is_err());
+        store
+            .conn()
+            .execute(
+                "UPDATE clips SET expires_at=?1, pinned=(id='pin'),
+                collection_id=CASE WHEN id='folder' THEN 'test' END",
+                [now],
+            )
+            .unwrap();
+        for id in ["plain", "pin", "folder"] {
+            assert!(store.get(id).unwrap().is_none());
+            assert!(
+                store
+                    .get_by_hash(format!("hash:{id}").as_bytes())
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(store.ids_with_prefix(id, 2).unwrap().is_empty());
+        }
+        assert!(store.list(&ListQuery::default()).unwrap().is_empty());
+        assert_eq!(store.stats().unwrap().total, 0);
+        assert!(store.source_apps().unwrap().is_empty());
+        assert!(store.day_counts(now, now + 1).unwrap().is_empty());
+        assert_eq!(store.collections().unwrap()[0].count, 0);
+        assert_eq!(store.prune_expired_counted(now - 1).unwrap().0, 0);
+        assert_eq!(store.prune_expired_counted(now).unwrap().0, 3);
+    }
+
+    #[test]
+    fn legacy_saved_masked_rows_get_a_grace_period_after_the_last_protection() {
+        let conn = Connection::open_in_memory().unwrap();
+        for ddl in &MIGRATIONS[..4] {
+            conn.execute_batch(ddl).unwrap();
+        }
+        conn.execute_batch(
+            "PRAGMA user_version=4;
+             INSERT INTO collections(id,name,position,created_at,updated_at) VALUES('c','test',1,1,1);
+             INSERT INTO clips(id,content_hash,kind,device_id,created_at,last_seen_at,masked,pinned,expires_at,collection_id)
+             VALUES('legacy',x'01','sensitive','dev',1,1,1,1,2,'c');"
+        ).unwrap();
+        let st = Store::init(conn).unwrap();
+        assert_eq!(st.prune_expired_counted(crate::now_millis()).unwrap().0, 0);
+        assert_eq!(st.get("legacy").unwrap().unwrap().summary.expires_at, None);
+        st.set_pinned("legacy", false).unwrap();
+        assert_eq!(st.get("legacy").unwrap().unwrap().summary.expires_at, None);
+        let now = crate::now_millis();
+        st.set_collection("legacy", None).unwrap();
+        let expires = st
+            .get("legacy")
+            .unwrap()
+            .unwrap()
+            .summary
+            .expires_at
+            .unwrap();
+        assert!((now + 3_599_999..=crate::now_millis() + 3_600_001).contains(&expires));
+        assert_eq!(st.prune_expired_counted(expires).unwrap().0, 1);
+    }
+
+    #[test]
     fn masked_clips_are_hidden_from_search_and_previews() {
         let store = Store::open_in_memory().unwrap();
         let mut secret = text_clip("s", "ghp_secretsecretsecret123", 1);
         secret.kind = Kind::Sensitive;
         secret.masked = true;
-        secret.expires_at = Some(1000);
+        secret.expires_at = Some(crate::now_millis() + 60_000);
         store.upsert(secret).unwrap();
         store
             .upsert(text_clip("p", "public secret note", 2))
@@ -1066,6 +1377,155 @@ mod tests {
         );
         assert!(store.get("i").unwrap().is_none());
         assert!(store.delete("i").unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore = "large local benchmark: cargo test -p clipd-core timeline_scale -- --ignored --nocapture"]
+    fn timeline_scale() {
+        // Isolate the index and keyset predicate from the FTS and journal costs.
+        // Use the packaged engine, on disk, with ties and multibyte IDs.
+        use std::time::Instant;
+        let path = std::env::temp_dir().join(format!("ct-bench-{}.db", ulid::Ulid::generate()));
+        for n in [10_000, 100_000, 1_000_000] {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE bench(id TEXT PRIMARY KEY,last_seen_at INTEGER NOT NULL);
+               CREATE INDEX old ON bench(last_seen_at DESC);",
+            )
+            .unwrap();
+            let start = Instant::now();
+            db.execute(
+                "WITH RECURSIVE nums(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM nums WHERE i<?)
+               INSERT INTO bench SELECT printf('λ%08d',i),i/250 FROM nums",
+                [n],
+            )
+            .unwrap();
+            let write = start.elapsed();
+            let mut old = Vec::new();
+            for modern in [false, true] {
+                let start = Instant::now();
+                if modern {
+                    db.execute_batch("CREATE INDEX timeline ON bench(last_seen_at DESC,id DESC); DROP INDEX old;").unwrap();
+                }
+                let migration = start.elapsed();
+                let size= db.query_row("SELECT (page_count-freelist_count)*page_size FROM pragma_page_count, pragma_freelist_count, pragma_page_size", [], |r|r.get::<_,i64>(0)).unwrap();
+                let pred = if modern {
+                    "(last_seen_at,id)<(?1,?2)"
+                } else {
+                    "last_seen_at<?1 OR (last_seen_at=?1 AND id<?2)"
+                };
+                let sql = format!(
+                    "SELECT id FROM bench WHERE {pred} ORDER BY last_seen_at DESC,id DESC LIMIT 80"
+                );
+                for (page, before) in [n + 1, n - 79, 251].into_iter().enumerate() {
+                    let mut times = Vec::new();
+                    db.execute_batch("PRAGMA shrink_memory").unwrap();
+                    for _ in 0..6 {
+                        let start = Instant::now();
+                        let rows: Vec<String> = db
+                            .prepare_cached(&sql)
+                            .unwrap()
+                            .query_map(params![before / 250, format!("λ{before:08}")], |r| {
+                                r.get(0)
+                            })
+                            .unwrap()
+                            .collect::<rusqlite::Result<_>>()
+                            .unwrap();
+                        times.push(start.elapsed());
+                        assert_eq!(rows.len(), 80);
+                        assert_eq!(rows[0], format!("λ{:08}", before - 1));
+                        if !modern && old.len() == page {
+                            old.push(rows.clone());
+                        }
+                        if modern {
+                            assert_eq!(rows, old[page]);
+                        }
+                    }
+                    eprintln!(
+                        "rows={n} new={modern} page={page} write={write:?} migration={migration:?} bytes={size} times={times:?}"
+                    );
+                }
+            }
+            drop(db);
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn timeline_uses_composite_index_without_sorting() {
+        let s = Store::open_in_memory().unwrap();
+        let conn = s.conn();
+        let plan: Vec<String> = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT id FROM visible_clips
+             WHERE (last_seen_at, id) < (10, 'z') ORDER BY last_seen_at DESC, id DESC LIMIT 80",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|p| p.contains("clips_timeline")),
+            "{plan:?}"
+        );
+        assert!(!plan.iter().any(|p| p.contains("TEMP B-TREE")), "{plan:?}");
+    }
+
+    #[test]
+    fn unchanged_repeat_does_not_rewrite_fts_but_preserves_journal() {
+        let s = Store::open_in_memory().unwrap();
+        let mut c = text_clip("test", &"indexed ".repeat(8_000), 1);
+        s.upsert(c.clone()).unwrap();
+        let changes = s.conn().total_changes();
+        c.id = "repeat".to_owned();
+        c.created_at += 1;
+        s.upsert(c.clone()).unwrap();
+        // Just the row and its journal record.
+        assert_eq!(s.conn().total_changes() - changes, 2);
+        let changes = s.conn().total_changes();
+        s.bump_existing(&c.content_hash, 3, None, "dev1", None)
+            .unwrap();
+        assert_eq!(s.conn().total_changes() - changes, 2);
+        let clip = s.get("test").unwrap().unwrap().summary;
+        assert_eq!((clip.last_seen_at, clip.copy_count), (3, 3));
+        assert_eq!(s.journal_since(0, 10).unwrap().len(), 3);
+        s.bump_existing(&c.content_hash, 4, Some("studio"), "dev1", None)
+            .unwrap();
+        assert!(search(&s, "notepad").is_empty());
+        assert_eq!(search(&s, "studio"), ["test"]);
+        assert_eq!(search(&s, "indexed"), ["test"]);
+        s.conn().execute("UPDATE clips SET masked=1", []).unwrap();
+        assert!(search(&s, "studio").is_empty());
+        s.conn()
+            .execute("UPDATE clips SET masked=0,source_app=NULL", [])
+            .unwrap();
+        assert_eq!(search(&s, "indexed"), ["test"]);
+        assert!(search(&s, "studio").is_empty());
+    }
+
+    #[test]
+    fn file_membership_tracks_changes_and_multiple_references() {
+        let s = Store::open_in_memory().unwrap();
+        for id in ["one", "two"] {
+            let mut file = text_clip(id, id, 1);
+            file.kind = Kind::File;
+            file.files = vec!["shared".into(), "shared".into()];
+            s.upsert(file).unwrap();
+        }
+        s.delete("one").unwrap();
+        assert!(s.has_file("shared").unwrap());
+        s.conn()
+            .execute("UPDATE clips SET files = '[\"other\"]'", [])
+            .unwrap();
+        assert!(!s.has_file("shared").unwrap());
+        assert!(s.has_file("other").unwrap());
+        s.conn().execute("UPDATE clips SET masked=1", []).unwrap();
+        assert!(!s.has_file("other").unwrap());
+        s.conn().execute("UPDATE clips SET masked=0", []).unwrap();
+        assert!(s.has_file("other").unwrap());
+        s.clear(false).unwrap();
+        assert!(!s.has_file("other").unwrap());
     }
 
     #[test]
@@ -1123,14 +1583,15 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let mut c = text_clip("s", "123456", 1);
         c.masked = true;
-        c.expires_at = Some(100);
+        let now = crate::now_millis();
+        c.expires_at = Some(now + 100);
         store.upsert(c.clone()).unwrap();
         c.id = "s2".into();
-        c.expires_at = Some(500);
+        c.expires_at = Some(now + 60_000);
         store.upsert(c).unwrap();
         assert_eq!(
             store.get("s").unwrap().unwrap().summary.expires_at,
-            Some(500)
+            Some(now + 60_000)
         );
     }
 

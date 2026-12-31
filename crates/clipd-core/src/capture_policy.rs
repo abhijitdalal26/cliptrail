@@ -9,6 +9,7 @@ struct Policy {
     sensitive_ttl_minutes: Option<u32>,
     max_image_mb: Option<u32>,
     mcp_live_clipboard: bool,
+    pause_until: Option<i64>,
 }
 
 impl Pipeline {
@@ -21,6 +22,12 @@ impl Pipeline {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Policy::default(),
             Err(_) => bail!("cannot load capture settings"),
         };
+        if policy
+            .pause_until
+            .is_some_and(|until| until > crate::now_millis())
+        {
+            bail!("Clipboard capture is paused");
+        }
         if live_assistant && !policy.mcp_live_clipboard {
             bail!("Live clipboard access is disabled in AI assistant settings");
         }

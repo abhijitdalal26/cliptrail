@@ -123,30 +123,106 @@ pub fn encrypt_existing(data_dir: &Path, dirs: &[&str]) -> usize {
     if !dbkey::has_db_key(data_dir) {
         return 0;
     }
-    let mut done = 0;
-    for d in dirs {
-        let Ok(entries) = fs::read_dir(data_dir.join(d)) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let path = e.path();
-            if path.extension().is_none_or(|x| x != "png") {
-                continue;
-            }
-            let Ok(bytes) = fs::read(&path) else { continue };
-            if is_encrypted(&bytes) {
-                continue;
-            }
-            match write_image(&path, &bytes) {
-                Ok(()) => done += 1,
-                Err(e) => tracing::warn!(error = %e, "could not encrypt an image file"),
+    match migrate_images(data_dir, dirs) {
+        Ok(done) => done,
+        Err(_) => {
+            tracing::warn!("Image migration incomplete, will retry on next open");
+            0
+        }
+    }
+}
+
+/// A metadata digest detects additions (including restored, old-dated files)
+/// and replacements without opening a single image in an unchanged profile.
+/// The OS releases the advisory lock even if the process is interrupted.
+fn migrate_images(data_dir: &Path, dirs: &[&str]) -> Result<usize> {
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data_dir.join(".image-migration.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => (),
+        Err(fs::TryLockError::WouldBlock) => return Ok(0),
+        Err(fs::TryLockError::Error(err)) => return Err(err.into()),
+    }
+    let marker = data_dir.join(".image-migration-v1");
+    let mut files = Vec::new();
+    for dir in dirs {
+        for entry in fs::read_dir(data_dir.join(dir))? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().is_some_and(|x| x == "png") && entry.file_type()?.is_file() {
+                files.push((path, entry.metadata()?));
             }
         }
     }
-    if done > 0 {
-        tracing::info!(files = done, "encrypted existing image files");
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let digest = image_digest(&files)?;
+    if fs::read(&marker).is_ok_and(|bytes| bytes == digest) {
+        return Ok(0);
     }
-    done
+    // A failed file invalidates the entire marker. Successfully converted
+    // entries survive retries and will only need a header check.
+    let mut done = 0;
+    let mut failed = false;
+    for (path, meta) in &mut files {
+        match migrate_one(path) {
+            Ok(true) => {
+                *meta = fs::metadata(path)?;
+                done += 1;
+            }
+            Ok(false) => (),
+            Err(_) => failed = true,
+        }
+    }
+    if failed {
+        tracing::warn!("Some images could not be migrated, will retry on next open");
+    } else {
+        let current = if done == 0 {
+            digest
+        } else {
+            image_digest(&files)?
+        };
+        fs::write(marker, current)?;
+    }
+    Ok(done)
+}
+
+fn image_digest(files: &[(PathBuf, fs::Metadata)]) -> Result<[u8; 32]> {
+    use sha2::Digest;
+    let mut digest = Sha256::new();
+    for (path, metadata) in files {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        digest.update((bytes.len() as u64).to_le_bytes());
+        digest.update(bytes);
+        digest.update(metadata.len().to_le_bytes());
+        digest.update(
+            metadata
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+                .to_le_bytes(),
+        );
+    }
+    Ok(digest.finalize().into())
+}
+
+fn migrate_one(path: &Path) -> Result<bool> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut bytes = Vec::with_capacity(MAGIC.len());
+    file.by_ref()
+        .take(MAGIC.len() as u64)
+        .read_to_end(&mut bytes)?;
+    if is_encrypted(&bytes) {
+        return Ok(false);
+    }
+    file.read_to_end(&mut bytes)?;
+    drop(file);
+    write_image(path, &bytes)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -179,6 +255,32 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), PNG);
         assert_eq!(read_image(&p).unwrap(), PNG);
         assert_eq!(encrypt_existing(&d.0, &["images"]), 0);
+    }
+
+    #[test]
+    fn migration_lock_and_marker_allow_retries_and_legacy_additions() {
+        let d = TempDir::new("retry");
+        dbkey::set_db_key(&d.0, [61; 32]);
+        let old = d.0.join("images/one.png");
+        fs::write(&old, PNG).unwrap();
+        let lock = fs::File::create(d.0.join(".image-migration.lock")).unwrap();
+        lock.lock().unwrap();
+        assert_eq!(encrypt_existing(&d.0, &["images"]), 0);
+        assert_eq!(fs::read(&old).unwrap(), PNG);
+        drop(lock);
+        assert_eq!(encrypt_existing(&d.0, &["images"]), 1);
+        let marker = d.0.join(".image-migration-v1");
+        let prev = fs::read(&marker).unwrap();
+        assert_eq!(encrypt_existing(&d.0, &["images"]), 0);
+        assert_eq!(fs::read(&marker).unwrap(), prev);
+        let new = d.0.join("images/two.png");
+        fs::write(&new, PNG).unwrap();
+        assert_eq!(encrypt_existing(&d.0, &["images"]), 1);
+        assert_ne!(fs::read(&marker).unwrap(), prev);
+        assert_eq!(read_image(new).unwrap(), PNG);
+        fs::write(marker, b"incomplete").unwrap();
+        assert_eq!(encrypt_existing(&d.0, &["images"]), 0);
+        assert_eq!(read_image(old).unwrap(), PNG);
     }
 
     #[test]

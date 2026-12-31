@@ -214,7 +214,7 @@ impl Store {
     pub fn get_by_hash(&self, content_hash: &[u8]) -> Result<Option<ClipWithHash>> {
         let sql = format!(
             "SELECT {SUMMARY_COLS}, c.text, c.html, c.image_path, c.content_hash \
-             FROM clips c WHERE c.content_hash = ?1"
+             FROM visible_clips c WHERE c.content_hash = ?1"
         );
         Ok(self
             .conn()

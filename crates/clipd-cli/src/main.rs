@@ -558,6 +558,7 @@ mod tests {
 
     fn row(preview: &str, truncated: bool) -> ClipSummary {
         ClipSummary {
+            match_context: None,
             id: "01X".into(),
             kind: Kind::Text,
             subkind: None,

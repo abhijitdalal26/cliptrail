@@ -178,7 +178,7 @@ impl Store {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT co.id, co.name, co.icon, co.color, co.position, co.created_at, \
-                 (SELECT count(*) FROM clips c WHERE c.collection_id = co.id) \
+                 (SELECT count(*) FROM visible_clips c WHERE c.collection_id = co.id) \
              FROM collections co WHERE co.deleted_at IS NULL \
              ORDER BY co.position, co.created_at, co.id",
         )?;
@@ -233,11 +233,11 @@ impl Store {
             bail!("That collection no longer exists");
         }
         let n = conn.execute(
-            "UPDATE clips SET collection_id = ?2 WHERE id = ?1",
+            "UPDATE clips SET collection_id = ?2 WHERE id = ?1 AND (masked = 0 OR ?2 IS NULL)",
             params![clip_id, collection_id],
         )?;
         if n == 0 {
-            bail!("no clip with id {clip_id}");
+            bail!("The clip no longer exists or cannot be added to a collection because it is sensitive");
         }
         Ok(())
     }

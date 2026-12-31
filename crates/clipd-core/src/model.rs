@@ -98,10 +98,22 @@ pub struct Classification {
     pub subkind: Option<String>,
 }
 
+/// Only present on search results. All fragments preserve original spelling.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchContext {
+    pub field: String,
+    pub before: String,
+    pub hit: String,
+    pub after: String,
+    pub line: Option<usize>,
+}
+
 /// A row as shown in lists: everything the UI needs to draw a card,
 /// with the body cut down to `preview`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipSummary {
+    #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
+    pub match_context: Option<MatchContext>,
     pub id: String,
     pub kind: Kind,
     pub subkind: Option<String>,
