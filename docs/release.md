@@ -33,7 +33,14 @@ Local signed build: `apps/desktop/src-tauri/gen/android/keystore.properties`
 (gitignored) with `storeFile`, `storePassword`, `keyAlias`, `keyPassword`;
 then `pnpm tauri android build --apk --target aarch64` in `apps/desktop`.
 
-## v0.2.0 release checklist
+## Current pairing checks
+
+- [ ] Use disposable profiles with existing ordinary and masked clips on both sides. Confirm Connect phone explains two-way sharing before scanning and confirming. Check eligible old and new clips in both directions, masked exclusions, file references, reconnect and revocation.
+- [ ] Clear local history before first pairing. Verify a fresh phone receives only eligible current history. An existing offline peer must keep its independent copies after a local-only clear.
+- [ ] Separately test a legacy selected-send profile. Confirm zero automatic history transfer and delivery of just the explicitly sent text or link.
+- [ ] Repeat the build, upgrade, hotspot, artifact and manual publication checks below with the appropriate pairing mode.
+
+## Historical v0.2.0 selected-send release checklist
 
 - [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass on the supported CI platforms.
 - [ ] `pnpm build` and `python site/_src/build.py` pass; generated site output matches the source.

@@ -57,7 +57,7 @@ Set `CLIPTRAIL_DATA_DIR` to keep a throwaway history while experimenting. The qu
 4. Open **Settings → Devices → Connect phone** on your computer. Scan the QR code in ClipTrail on Android and compare the check codes. Use **Share → ClipTrail** or **Save clipboard** on Android to add clips to the shared history.
 5. Both devices need to be reachable on the same Wi-Fi or phone hotspot for local transfer. On Windows, approve ClipTrail's one-time local-network firewall prompt; you do not need to change the network profile. The rule is limited to ClipTrail and local-subnet devices.
 
-The first pairing does not import history. Use **Sync with my devices → Share history and pair** only if you want to share eligible history and future clips.
+**Connect phone shares existing eligible history and new clips in both directions.** Pair only with your own trusted devices. Masked clips stay on their original device. Older selected-send connections only receive the text or link you send explicitly.
 
 ## Docs
 
