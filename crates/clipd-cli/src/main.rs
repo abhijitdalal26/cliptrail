@@ -243,7 +243,7 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 text
             };
-            let outcome = pipeline.ingest(RawClip {
+            let outcome = pipeline.for_capture(false)?.ingest(RawClip {
                 content: RawContent::Text { text, html: None },
                 source_app: app,
                 captured_at: now_millis(),
@@ -256,7 +256,7 @@ fn run(cli: Cli) -> Result<()> {
                 .with_context(|| format!("read image {}", path.display()))?
                 .to_rgba8();
             let (width, height) = img.dimensions();
-            let outcome = pipeline.ingest(RawClip {
+            let outcome = pipeline.for_capture(false)?.ingest(RawClip {
                 content: RawContent::Image {
                     width,
                     height,
@@ -327,11 +327,13 @@ fn watch(pipeline: Pipeline) -> Result<()> {
             next_prune = Instant::now() + PRUNE_EVERY;
         }
         match rx.recv_timeout(next_prune.saturating_duration_since(Instant::now())) {
-            Ok(Event::Clip(raw)) => match pipeline.ingest(*raw) {
-                Ok(outcome) => print_outcome(&pipeline, &outcome),
-                // Pipeline errors never contain clip content.
-                Err(e) => eprintln!("{}  error    {e:#}", clock(now_millis())),
-            },
+            Ok(Event::Clip(raw)) => {
+                match pipeline.for_capture(false).and_then(|p| p.ingest(*raw)) {
+                    Ok(outcome) => print_outcome(&pipeline, &outcome),
+                    // Pipeline errors never contain clip content.
+                    Err(e) => eprintln!("{}  error    {e:#}", clock(now_millis())),
+                }
+            }
             Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }

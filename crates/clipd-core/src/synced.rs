@@ -104,6 +104,33 @@ pub struct ClipWithHash {
 }
 
 impl Store {
+    /// Most recent history as of a single read. The initial window is
+    /// bounded *before* filtering so hidden rows never widen the selection.
+    pub fn live_sync_hashes(&self, limit: Option<u32>) -> Result<Vec<Vec<u8>>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT content_hash FROM (
+                 SELECT content_hash, last_seen_at, id, masked, kind
+                 FROM clips ORDER BY last_seen_at DESC, id DESC LIMIT ?1
+             ) WHERE masked = 0 AND kind <> 'sensitive'
+             ORDER BY last_seen_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([limit.map(i64::from).unwrap_or(-1)], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// File references captured on this device. No history page cap, nor
+    /// any full-text, path, or preview materialization per candidate.
+    pub fn local_file_hashes(&self, device_id: &str) -> Result<Vec<Vec<u8>>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT content_hash FROM clips
+             WHERE device_id = ?1 AND kind = 'file' AND masked = 0",
+        )?;
+        let rows = stmt.query_map([device_id], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Highest journal seq so far (0 when empty). A new sync engine starts
     /// its cursor here and backfills from the clip table instead.
     pub fn journal_head(&self) -> Result<i64> {
@@ -146,11 +173,31 @@ impl Store {
         Ok(out)
     }
 
-    /// Drop journal rows older than `before`. Returns how many went.
+    /// Protect changes the sync engine has not yet durably queued. The cursor
+    /// lives in clips.db so maintenance in a separate process respects it.
+    /// Disable protection only when the profile leaves its sync space.
+    pub fn set_sync_cursor(&self, cursor: Option<i64>) -> Result<()> {
+        let conn = self.conn();
+        if let Some(cursor) = cursor {
+            conn.execute(
+                "INSERT INTO journal_progress(id, cursor) VALUES(1, ?1)
+                 ON CONFLICT(id) DO UPDATE SET cursor = excluded.cursor WHERE cursor <> excluded.cursor",
+                [cursor],
+            )?;
+        } else {
+            conn.execute("DELETE FROM journal_progress", [])?;
+        }
+        Ok(())
+    }
+
+    /// Drop acknowledged journal rows older than `before`. Unpaired histories
+    /// have no cursor and use time-based cleanup alone.
     pub fn trim_journal(&self, before: Millis) -> Result<usize> {
-        Ok(self
-            .conn()
-            .execute("DELETE FROM clip_journal WHERE at < ?1", [before])?)
+        Ok(self.conn().execute(
+            "DELETE FROM clip_journal WHERE at < ?1
+             AND seq <= coalesce((SELECT cursor FROM journal_progress WHERE id=1), 9223372036854775807)",
+            [before],
+        )?)
     }
 
     /// Dedup hash of a clip.
@@ -537,6 +584,43 @@ mod tests {
             .into_iter()
             .map(|e| e.op)
             .collect()
+    }
+
+    #[test]
+    fn sync_hashes_keep_the_window_and_device_scope() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        let local = p.config().device_id.clone();
+        let st = p.store();
+        st.conn().execute_batch(
+            "INSERT INTO clips(id,content_hash,kind,device_id,last_seen_at,created_at,masked) VALUES
+             ('old',x'01','text','a',1,1,0),('new',x'02','text','a',2,2,0),
+             ('skip',x'03','sensitive','a',3,3,1),('remote',x'04','file','b',0,0,0)"
+        ).unwrap();
+        assert_eq!(st.live_sync_hashes(Some(2)).unwrap(), vec![vec![2]]);
+        assert_eq!(
+            st.live_sync_hashes(None).unwrap(),
+            vec![vec![2], vec![1], vec![4]]
+        );
+        assert!(st.local_file_hashes(&local).unwrap().is_empty());
+        assert_eq!(st.local_file_hashes("b").unwrap(), vec![vec![4]]);
+        assert!(st.live_sync_hashes(Some(0)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn sync_cursor_protects_unpublished_journal_rows_even_after_restart() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        text(&p, "first");
+        let head = p.store().journal_head().unwrap();
+        text(&p, "second");
+        p.store().set_sync_cursor(Some(head)).unwrap();
+        drop(p);
+        let p = pipeline(&dir);
+        assert_eq!(p.store().trim_journal(i64::MAX).unwrap(), 1);
+        assert_eq!(p.store().journal_since(head, 10).unwrap().len(), 1);
+        p.store().set_sync_cursor(None).unwrap();
+        assert_eq!(p.store().trim_journal(i64::MAX).unwrap(), 1);
     }
 
     #[test]

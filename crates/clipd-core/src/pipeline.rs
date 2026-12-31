@@ -1,5 +1,8 @@
 //! normalize → hash → dedup → classify → rules → persist.
 
+#[path = "capture_policy.rs"]
+mod capture_policy;
+
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -7,7 +10,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use image::{ImageFormat, RgbaImage, imageops};
-use rusqlite::params;
+use rusqlite::{Connection, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use ulid::Ulid;
 
@@ -129,12 +133,70 @@ fn load_or_create_device_id(data_dir: &Path) -> Result<String> {
 }
 
 /// Which devices a history clear applies to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ClearScope {
     /// This device only (like retention); synced devices keep their clips.
     LocalOnly,
     /// Also emit per-clip delete tombstones for the sync engine.
     AllDevices,
+}
+
+/// Snapshot for a destructive confirmation. No clip content leaves the store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearPreview {
+    pub clearable: i64,
+    pub protected: i64,
+    pub trashed: i64,
+    /// Among the clearable rows, those eligible for a sync tombstone.
+    pub syncable: i64,
+    pub keep_pinned: bool,
+    pub scope: ClearScope,
+    pub revision: String,
+}
+
+fn clear_preview(conn: &Connection, keep_pinned: bool, scope: ClearScope) -> Result<ClearPreview> {
+    let mut revision = Sha256::new();
+    revision.update([keep_pinned as u8, (scope == ClearScope::AllDevices) as u8]);
+    let mut preview = ClearPreview {
+        clearable: 0,
+        protected: 0,
+        trashed: conn.query_row("SELECT count(*) FROM trash", [], |r| r.get(0))?,
+        syncable: 0,
+        keep_pinned,
+        scope,
+        revision: String::new(),
+    };
+    // Bind the confirmation to the actual selection, including repeat copies.
+    // Counting alone misses a pin and unpin, or a deletion followed by an add.
+    let mut stmt = conn.prepare(
+        "SELECT id, last_seen_at, copy_count, pinned, collection_id IS NOT NULL, masked
+         FROM clips ORDER BY pk",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let pinned: bool = row.get(3)?;
+        let collected: bool = row.get(4)?;
+        if keep_pinned && (pinned || collected) {
+            preview.protected += 1;
+            continue;
+        }
+        let masked: bool = row.get(5)?;
+        preview.clearable += 1;
+        preview.syncable += i64::from(!masked);
+        let id = row.get_ref(0)?.as_str()?;
+        revision.update((id.len() as u64).to_le_bytes());
+        revision.update(id.as_bytes());
+        revision.update(row.get::<_, i64>(1)?.to_le_bytes());
+        revision.update(row.get::<_, i64>(2)?.to_le_bytes());
+        revision.update([pinned as u8, collected as u8, masked as u8]);
+    }
+    preview.revision = revision
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(preview)
 }
 
 pub struct Pipeline {
@@ -469,7 +531,20 @@ impl Pipeline {
         self.store.count_clearable(keep_pinned)
     }
 
-    /// Clear the history and its image files; returns how many clips went.
+    pub fn preview_clear(&self, keep_pinned: bool, scope: ClearScope) -> Result<ClearPreview> {
+        let mut conn = self.store.conn();
+        let tx = conn.transaction()?;
+        let preview = clear_preview(&tx, keep_pinned, scope)?;
+        tx.commit()?;
+        Ok(preview)
+    }
+
+    /// Clear only if the selection still matches what was confirmed.
+    pub fn clear_confirmed(&self, preview: &ClearPreview) -> Result<usize> {
+        self.clear_checked(preview.keep_pinned, preview.scope, Some(preview))
+    }
+
+    /// Clear live history and its image files; Trash is a separate action.
     ///
     /// [`ClearScope::LocalOnly`] behaves like retention (see
     /// `delete_local`): nothing is journaled, so other synced devices keep
@@ -479,19 +554,53 @@ impl Pipeline {
     /// clips are untouched when `keep_pinned` (on every device). Masked
     /// (sensitive) clips are never journaled, so they only ever clear here.
     pub fn clear_history(&self, keep_pinned: bool, scope: ClearScope) -> Result<usize> {
+        self.clear_checked(keep_pinned, scope, None)
+    }
+
+    fn clear_checked(
+        &self,
+        keep_pinned: bool,
+        scope: ClearScope,
+        confirmed: Option<&ClearPreview>,
+    ) -> Result<usize> {
+        let clear = |conn: &Connection| {
+            if let Some(preview) = confirmed
+                && &clear_preview(conn, keep_pinned, scope)? != preview
+            {
+                anyhow::bail!("History changed. Review the new count and confirm again.");
+            }
+            crate::store::clear_rows(conn, keep_pinned)
+        };
         let (count, files) = match scope {
             ClearScope::AllDevices => {
-                let conn = self.store.conn();
-                crate::store::clear_rows(&conn, keep_pinned)?
+                let mut conn = self.store.conn();
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let result = clear(&tx)?;
+                tx.commit()?;
+                result
             }
-            ClearScope::LocalOnly => self
-                .store
-                .quiet(|conn| crate::store::clear_rows(conn, keep_pinned))?,
+            ClearScope::LocalOnly => self.store.quiet(clear)?,
         };
         remove_files(&files);
-        // Clearing history empties the trash too.
-        self.empty_trash()?;
         tracing::debug!(count, ?scope, keep_pinned, "history cleared");
+        Ok(count)
+    }
+
+    /// Delete one bounded batch under the active local retention policy.
+    pub fn retain_batch(
+        &self,
+        cutoff: Millis,
+        limit: u32,
+        enabled: impl FnOnce() -> bool,
+    ) -> Result<usize> {
+        let (count, files) = self.store.quiet(|conn| {
+            // We already hold the database write lock. Recheck after any wait.
+            if !enabled() {
+                return Ok((0, Vec::new()));
+            }
+            crate::store::retention_rows(conn, cutoff, limit.min(500))
+        })?;
+        remove_files(&files);
         Ok(count)
     }
 
@@ -962,6 +1071,145 @@ mod tests {
         let clip = p2.store().get(&id).unwrap().unwrap();
         let full = clip.image_path.expect("full image restored under new cap");
         assert!(Path::new(&full).exists());
+    }
+
+    #[test]
+    fn clear_rechecks_the_exact_selection_and_scope() {
+        for scope in [ClearScope::LocalOnly, ClearScope::AllDevices] {
+            let dir = TempDir::new();
+            let p = pipeline(&dir);
+            let empty = p.preview_clear(true, scope).unwrap();
+            assert_eq!(empty.clearable, 0);
+            let a = stored_id(p.ingest(text("alpha")).unwrap());
+            let b = stored_id(p.ingest(text("beta")).unwrap());
+            p.store().set_pinned(&b, true).unwrap();
+            let c = stored_id(p.ingest(text("gamma")).unwrap());
+            p.trash(&c).unwrap();
+            stored_id(p.ingest(text("123456")).unwrap());
+            let before = p.preview_clear(true, scope).unwrap();
+            assert_eq!(
+                (
+                    before.clearable,
+                    before.protected,
+                    before.trashed,
+                    before.syncable
+                ),
+                (2, 1, 1, 1)
+            );
+            p.store().set_pinned(&a, true).unwrap();
+            p.store().set_pinned(&b, false).unwrap();
+            assert!(
+                p.clear_confirmed(&before).is_err(),
+                "same count, different IDs"
+            );
+            let preview = p.preview_clear(true, scope).unwrap();
+            let mut other = preview.clone();
+            other.scope = if scope == ClearScope::AllDevices {
+                ClearScope::LocalOnly
+            } else {
+                ClearScope::AllDevices
+            };
+            assert!(p.clear_confirmed(&other).is_err());
+            stored_id(p.ingest(text("new arrival")).unwrap());
+            assert!(p.clear_confirmed(&preview).is_err());
+            assert_eq!(p.count_clearable(false).unwrap(), 4);
+            let preview = p.preview_clear(true, scope).unwrap();
+            let head = p.store().journal_head().unwrap();
+            assert_eq!(p.clear_confirmed(&preview).unwrap(), 3);
+            assert!(p.store().get(&a).unwrap().is_some());
+            assert!(p.store().get(&b).unwrap().is_none());
+            assert!(p.store().get_trashed(&c).unwrap().is_some());
+            let events = p.store().journal_since(head, 10).unwrap();
+            assert_eq!(
+                events.len(),
+                if scope == ClearScope::AllDevices {
+                    2
+                } else {
+                    0
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn clear_failure_rolls_back_files_rows_and_events() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        let id = stored_id(p.ingest(image(5, 5, 1)).unwrap());
+        let img = p.store().get(&id).unwrap().unwrap().image_path.unwrap();
+        stored_id(p.ingest(text("alpha")).unwrap());
+        let pre = p.preview_clear(false, ClearScope::AllDevices).unwrap();
+        let head = p.store().journal_head().unwrap();
+        p.store()
+            .conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_clear AFTER DELETE ON clips WHEN old.kind='text'
+             BEGIN SELECT RAISE(FAIL,'injected failure'); END;",
+            )
+            .unwrap();
+        assert!(p.clear_confirmed(&pre).is_err());
+        assert_eq!(p.store().journal_head().unwrap(), head);
+        assert_eq!(p.count_clearable(false).unwrap(), 2);
+        assert!(Path::new(&img).exists());
+    }
+
+    #[test]
+    fn retention_is_bounded_quiet_and_rechecks_eligibility() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        let mut ids = vec![];
+        for i in 0..8 {
+            let mut raw = text(&format!("retention-test-{i}"));
+            raw.captured_at = 10;
+            ids.push(stored_id(p.ingest(raw).unwrap()));
+        }
+        p.store().set_pinned(&ids[0], true).unwrap();
+        let col = p
+            .create_collection(crate::CollectionFields {
+                name: "Saved".into(),
+                icon: None,
+                color: None,
+            })
+            .unwrap();
+        p.store().set_collection(&ids[1], Some(&col.id)).unwrap();
+        p.ingest(text("retention-test-2")).unwrap();
+        let head = p.store().journal_head().unwrap();
+        assert_eq!(p.retain_batch(11, 3, || false).unwrap(), 0);
+        assert_eq!(p.retain_batch(10, 3, || true).unwrap(), 0);
+        assert_eq!(p.retain_batch(11, 3, || true).unwrap(), 3);
+        assert_eq!(p.retain_batch(11, 3, || true).unwrap(), 2);
+        let results = p
+            .store()
+            .list(&ListQuery {
+                search: Some("retention-test".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(results.len(), 3);
+        for id in &ids[..3] {
+            assert!(results.iter().any(|s| s.id == *id));
+        }
+        assert_eq!(p.store().journal_head().unwrap(), head);
+    }
+
+    #[test]
+    fn clear_history_preserves_trash_and_linked_originals() {
+        for scope in [ClearScope::LocalOnly, ClearScope::AllDevices] {
+            let dir = TempDir::new();
+            let p = pipeline(&dir);
+            let original = dir.0.join("original.png");
+            fs::write(&original, b"synthetic").unwrap();
+            let img = stored_id(p.ingest(image(8, 8, 1)).unwrap());
+            p.link_image_file(&img, original.to_str().unwrap()).unwrap();
+            let deleted = stored_id(p.ingest(image(8, 8, 2)).unwrap());
+            p.trash(&deleted).unwrap();
+            assert_eq!(p.clear_history(false, scope).unwrap(), 1);
+            assert_eq!(p.clear_history(false, scope).unwrap(), 0);
+            assert!(original.exists());
+            let trashed = p.store().get_trashed(&deleted).unwrap().unwrap();
+            assert!(Path::new(&trashed.image_path.unwrap()).exists());
+            assert!(Path::new(&trashed.summary.thumb_path.unwrap()).exists());
+        }
     }
 
     #[test]

@@ -97,13 +97,28 @@ fn purge_where(store: &Store, where_sql: &str, arg: rusqlite::types::Value) -> R
 impl Store {
     /// Trashed clips, most recently deleted first.
     pub fn list_trash(&self, limit: u32, before: Option<Millis>) -> Result<Vec<TrashedClip>> {
+        self.list_trash_page(limit, before, None)
+    }
+
+    pub fn list_trash_page(
+        &self,
+        limit: u32,
+        before: Option<Millis>,
+        before_id: Option<&str>,
+    ) -> Result<Vec<TrashedClip>> {
+        let args = params![limit.clamp(1, 500), before, before_id];
+        let (cursor, bindings) = match (before, before_id) {
+            (Some(_), Some(_)) => ("WHERE (c.deleted_at, c.id) < (?2, ?3)", args),
+            (Some(_), None) => ("WHERE c.deleted_at < ?2", &args[..2]),
+            (None, _) => ("", &args[..1]),
+        };
         let sql = format!(
             "SELECT {SUMMARY_COLS}, c.deleted_at FROM trash c \
-             WHERE ?1 IS NULL OR c.deleted_at < ?1 ORDER BY c.deleted_at DESC, c.id DESC LIMIT ?2"
+             {cursor} ORDER BY c.deleted_at DESC, c.id DESC LIMIT ?1"
         );
         let conn = self.conn();
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![before, limit.clamp(1, 500)], |r| {
+        let rows = stmt.query_map(bindings, |r| {
             Ok(TrashedClip {
                 summary: summary_from_row(r)?,
                 deleted_at: r.get(SUMMARY_COL_COUNT)?,
@@ -141,20 +156,20 @@ impl Pipeline {
     /// Move a clip to the trash (sensitive clips are deleted instead).
     pub fn trash(&self, id: &str) -> Result<TrashOutcome> {
         let store = self.store();
-        let masked: Option<bool> = store
-            .conn()
+        let mut conn = store.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let masked: Option<bool> = tx
             .query_row("SELECT masked FROM clips WHERE id = ?1", [id], |r| r.get(0))
             .optional()?;
         match masked {
             None => return Ok(TrashOutcome::Missing),
             Some(true) => {
-                self.delete(id)?;
+                tx.execute("DELETE FROM clips WHERE id = ?1", [id])?;
+                tx.commit()?;
                 return Ok(TrashOutcome::Deleted);
             }
             Some(false) => {}
         }
-        let mut conn = store.conn();
-        let tx = conn.transaction()?;
         tx.execute(
             &format!(
                 "INSERT OR REPLACE INTO trash (deleted_at, {CLIP_COLS}) \
@@ -163,6 +178,13 @@ impl Pipeline {
             params![id, crate::now_millis()],
         )?;
         tx.execute("DELETE FROM clips WHERE id = ?1", [id])?;
+        // The journal trigger uses SQLite's clock. Record its exact value
+        // even if copying the row and deleting it straddled a millisecond.
+        tx.execute(
+            "UPDATE trash SET deleted_at = (SELECT at FROM clip_journal ORDER BY seq DESC LIMIT 1)
+             WHERE id = ?1",
+            [id],
+        )?;
         tx.commit()?;
         Ok(TrashOutcome::Trashed)
     }
@@ -198,6 +220,15 @@ impl Pipeline {
                 stale_files.extend(a);
                 stale_files.extend(b);
             } else {
+                // The add trigger uses last_seen_at. An old timestamp would
+                // be ignored by peers that already saw our tombstone.
+                tx.execute(
+                    "UPDATE trash SET last_seen_at = max(last_seen_at, ?2, deleted_at + 1),
+                        collection_id = CASE WHEN EXISTS (
+                            SELECT 1 FROM collections WHERE id = trash.collection_id AND deleted_at IS NOT NULL
+                        ) THEN NULL ELSE collection_id END WHERE id = ?1",
+                    params![id, crate::now_millis()],
+                )?;
                 tx.execute(
                     &format!("INSERT INTO clips ({CLIP_COLS}) SELECT {CLIP_COLS} FROM trash WHERE id = ?1"),
                     [id],
@@ -288,6 +319,62 @@ mod tests {
             })
             .unwrap()
             .len()
+    }
+
+    #[test]
+    fn restored_add_is_newer_than_the_delete_and_keeps_creation_time() {
+        let (_dir, p) = setup();
+        let id = text(&p, "restore timestamp");
+        let st = p.store();
+        st.conn()
+            .execute("UPDATE clips SET created_at=20, last_seen_at=30", [])
+            .unwrap();
+        st.set_pinned(&id, true).unwrap();
+        p.trash(&id).unwrap();
+        let e = st.journal_since(0, 100).unwrap().pop().unwrap();
+        assert_eq!(e.op, crate::JournalOp::Delete);
+        assert_eq!(st.list_trash(1, None).unwrap()[0].deleted_at, e.at);
+        // Exercise a clock rollback or a same-tick restore too.
+        let later = crate::now_millis() + 60_000;
+        st.conn()
+            .execute("UPDATE trash SET deleted_at = ?1", [later])
+            .unwrap();
+        p.restore(&id).unwrap();
+        let restored = st.get(&id).unwrap().unwrap().summary;
+        assert!(restored.pinned);
+        assert_eq!(restored.created_at, 20);
+        assert!(restored.last_seen_at > later);
+        let journal = st.journal_since(e.seq, 100).unwrap();
+        assert!(
+            journal
+                .iter()
+                .any(|e| e.op == crate::JournalOp::Upsert && e.at == restored.last_seen_at)
+        );
+    }
+
+    #[test]
+    fn trash_paginates_tied_times_with_a_stable_id() {
+        let (_dir, p) = setup();
+        let st = p.store();
+        for i in 0..81 {
+            p.trash(&text(&p, &format!("trash item {i}"))).unwrap();
+        }
+        st.conn()
+            .execute("UPDATE trash SET deleted_at=200", [])
+            .unwrap();
+        let first = st.list_trash_page(80, None, None).unwrap();
+        assert_eq!(first.len(), 80);
+        let last = first.last().unwrap();
+        let next = st
+            .list_trash_page(80, Some(last.deleted_at), Some(&last.summary.id))
+            .unwrap();
+        assert_eq!(next.len(), 1);
+        assert!(next[0].summary.id < last.summary.id);
+        assert!(
+            st.list_trash_page(80, Some(200), Some(&next[0].summary.id))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

@@ -53,6 +53,7 @@ const MIGRATIONS: &[&str] = &[
     SCHEMA_V2,
     crate::trash::SCHEMA_V3,
     crate::collections::SCHEMA_V4,
+    "CREATE TABLE journal_progress (id INTEGER PRIMARY KEY CHECK(id=1), cursor INTEGER NOT NULL);",
 ];
 
 const SCHEMA_V1: &str = r#"
@@ -619,16 +620,33 @@ pub(crate) fn clear_rows(conn: &Connection, keep_pinned: bool) -> Result<(usize,
     } else {
         "DELETE FROM clips RETURNING image_path, thumb_path"
     };
+    delete_returning_paths(conn, sql, [])
+}
+
+pub(crate) fn retention_rows(
+    conn: &Connection,
+    cutoff: Millis,
+    limit: u32,
+) -> Result<(usize, Vec<String>)> {
+    delete_returning_paths(
+        conn,
+        "DELETE FROM clips WHERE pk IN (
+             SELECT pk FROM clips WHERE last_seen_at < ?1 AND pinned = 0 AND collection_id IS NULL
+             ORDER BY last_seen_at LIMIT ?2
+         ) RETURNING image_path, thumb_path",
+        params![cutoff, limit],
+    )
+}
+
+fn delete_returning_paths(
+    conn: &Connection,
+    sql: &str,
+    args: impl rusqlite::Params,
+) -> Result<(usize, Vec<String>)> {
     let mut stmt = conn.prepare(sql)?;
-    let pairs = stmt
-        .query_map([], file_pair)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let count = pairs.len();
-    let paths = pairs
-        .into_iter()
-        .flat_map(|(a, b)| [a, b])
-        .flatten()
-        .collect();
+    let rows = stmt.query_map(args, file_pair)?;
+    let mut count = 0;
+    let paths = collect_paths(rows.inspect(|_| count += 1))?;
     Ok((count, paths))
 }
 

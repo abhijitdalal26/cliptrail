@@ -22,7 +22,7 @@ pub use classify::classify_text;
 pub use collections::{CollectionFields, CollectionState};
 pub use imagefile::{read_image, write_image};
 pub use model::*;
-pub use pipeline::{ClearScope, Pipeline, PipelineConfig, preview_png};
+pub use pipeline::{ClearPreview, ClearScope, Pipeline, PipelineConfig, preview_png};
 pub use store::Store;
 pub use synced::{ClipWithHash, JournalEntry, JournalOp, SyncedClip, SyncedImage};
 pub use transform::{

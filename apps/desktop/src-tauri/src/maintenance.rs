@@ -1,19 +1,22 @@
 //! Background housekeeping: expire sensitive clips, apply the retention
 //! setting, auto-resume a timed pause, keep the tray tooltip fresh.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
-use clipd_core::{ListQuery, Millis};
+use clipd_core::Millis;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::notify_updated;
-use crate::state::{AppState, guard};
+use crate::state::{AppState, guard, lock};
 use crate::tray;
 
 const TICK: Duration = Duration::from_secs(20);
 /// Prune / retention every N ticks (~5 minutes).
 const PRUNE_EVERY: u32 = 15;
 const DAY_MS: Millis = 86_400_000;
+const RETENTION_BATCH: u32 = 500;
+static RETENTION_JOB: Mutex<()> = Mutex::new(());
 
 pub fn spawn(app: AppHandle) {
     std::thread::Builder::new()
@@ -63,6 +66,9 @@ fn prune(app: &AppHandle) {
 /// Delete clips older than the retention window, except pinned ones and
 /// clips saved to a collection.
 pub fn apply_retention(app: &AppHandle) {
+    // A settings change can race with the periodic job. Serialize the two
+    // and read the current policy after acquiring the lock.
+    let _job = lock(&RETENTION_JOB);
     let state = app.state::<AppState>();
     let Some(days) = state.settings().retention_days else {
         return;
@@ -70,39 +76,22 @@ pub fn apply_retention(app: &AppHandle) {
     let Ok(p) = state.pipeline() else { return };
     let cutoff = clipd_core::now_millis() - days as Millis * DAY_MS;
 
-    let mut before: Option<Millis> = None;
-    let mut before_id: Option<String> = None;
     let mut removed = 0usize;
     loop {
-        let q = ListQuery {
-            to: Some(cutoff),
-            before,
-            before_id: before_id.clone(),
-            limit: Some(500),
-            ..Default::default()
-        };
-        let rows = match guard("retention list", || p.store().list(&q)) {
-            Ok(r) => r,
+        let count = match guard("retention", || {
+            p.retain_batch(cutoff, RETENTION_BATCH, || {
+                lock(&state.settings).retention_days == Some(days)
+            })
+        }) {
+            Ok(n) => n,
             Err(e) => {
                 tracing::warn!("{e}");
                 break;
             }
         };
-        for c in rows
-            .iter()
-            .filter(|c| !c.pinned && c.collection_id.is_none())
-        {
-            // Retention is per device: don't delete the clip on synced devices.
-            if guard("retention delete", || p.delete_local(&c.id)).is_ok() {
-                removed += 1;
-            }
-        }
-        match rows.last() {
-            Some(last) if rows.len() == 500 => {
-                before = Some(last.last_seen_at);
-                before_id = Some(last.id.clone());
-            }
-            _ => break,
+        removed += count;
+        if count < RETENTION_BATCH as usize {
+            break;
         }
     }
     if removed > 0 {

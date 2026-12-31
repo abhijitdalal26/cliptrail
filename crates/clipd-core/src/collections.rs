@@ -253,7 +253,9 @@ impl Store {
     ) -> Result<Option<String>> {
         self.quiet(|c| {
             Ok(c.query_row(
-                "UPDATE clips SET collection_id = ?2 WHERE content_hash = ?1 AND masked = 0 \
+                "UPDATE clips SET collection_id = CASE WHEN EXISTS (
+                    SELECT 1 FROM collections WHERE id = ?2 AND deleted_at IS NOT NULL
+                 ) THEN NULL ELSE ?2 END WHERE content_hash = ?1 AND masked = 0 \
                  RETURNING id",
                 params![content_hash, collection_id],
                 |r| r.get(0),
@@ -309,6 +311,10 @@ impl Store {
                 ],
             )?;
             if st.deleted {
+                c.execute(
+                    "UPDATE trash SET collection_id = NULL WHERE collection_id = ?1",
+                    [&st.id],
+                )?;
                 c.execute(
                     "UPDATE clips SET collection_id = NULL WHERE collection_id = ?1",
                     [&st.id],
@@ -431,6 +437,10 @@ impl Pipeline {
         let at = stamp(cur.updated_at);
         let released = tx.execute(
             "UPDATE clips SET collection_id = NULL WHERE collection_id = ?1",
+            [id],
+        )?;
+        tx.execute(
+            "UPDATE trash SET collection_id = NULL WHERE collection_id = ?1",
             [id],
         )?;
         tx.execute(
@@ -626,6 +636,56 @@ mod tests {
         p.store().set_collection_synced(&hash, Some("X")).unwrap();
         assert!(p.store().journal_since(head, 100).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn deleting_a_collection_detaches_trashed_rows_and_rejects_stale_sync() {
+        for remote in [false, true] {
+            let (p, _dir) = pipeline();
+            let st = p.store();
+            let work = p.create_collection(fields("Work")).unwrap();
+            let id = text(&p, "saved then trashed");
+            let hash = st.content_hash(&id).unwrap().unwrap();
+            st.set_collection(&id, Some(&work.id)).unwrap();
+            p.trash(&id).unwrap();
+            if remote {
+                let mut deleted = st.collection_state(&work.id).unwrap().unwrap();
+                deleted.deleted = true;
+                deleted.updated_at += 1;
+                assert!(st.apply_collection_synced(&deleted).unwrap());
+            } else {
+                p.delete_collection(&work.id).unwrap();
+            }
+            assert!(
+                st.get_trashed(&id)
+                    .unwrap()
+                    .unwrap()
+                    .summary
+                    .collection_id
+                    .is_none()
+            );
+            // A row trashed by an older release still has the deleted ID.
+            st.conn()
+                .execute("UPDATE trash SET collection_id=?1", [&work.id])
+                .unwrap();
+            p.restore(&id).unwrap();
+            assert_eq!(st.count_clearable(true).unwrap(), 1);
+            st.set_collection_synced(&hash, Some(&work.id)).unwrap();
+            assert_eq!(st.count_clearable(true).unwrap(), 1);
+            // An unknown definition may still arrive later.
+            st.set_collection_synced(&hash, Some("pending")).unwrap();
+            p.trash(&id).unwrap();
+            p.restore(&id).unwrap();
+            assert_eq!(
+                st.get(&id)
+                    .unwrap()
+                    .unwrap()
+                    .summary
+                    .collection_id
+                    .as_deref(),
+                Some("pending")
+            );
+        }
     }
 
     #[test]

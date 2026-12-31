@@ -139,10 +139,9 @@ pub fn open_connection(path: &Path) -> Result<Connection> {
             Ok(()) => tracing::info!(db = %path.display(), "database encrypted"),
             // Another process may have just encrypted it: then open keyed.
             Err(_) if db_file_state(path)? == DbFile::Encrypted => {}
-            Err(e) => {
-                tracing::warn!(db = %path.display(), "couldn't encrypt database yet: {e:#}");
-                return Connection::open(path).with_context(|| format!("open {}", path.display()));
-            }
+            Err(e) => return Err(e).context(
+                "Database encryption could not finish. Writes are blocked. Close other ClipTrail processes and retry.",
+            ),
         }
     }
     let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
@@ -250,6 +249,25 @@ mod tests {
         assert!(
             !dir.0.join("b.db-wal").exists() || !file_contains(&dir.0.join("b.db-wal"), "after")
         );
+    }
+
+    #[test]
+    fn busy_legacy_database_blocks_writers_until_retry() {
+        let dir = TempDir::new();
+        set_db_key(&dir.0, [31; 32]);
+        for file in ["clips.db", "sync.db"] {
+            let path = dir.0.join(file);
+            write_plain(&path, "legacy-fixture");
+            let busy = Connection::open(&path).unwrap();
+            busy.execute_batch("BEGIN; SELECT * FROM t;").unwrap();
+            assert!(open_connection(&path).is_err());
+            assert_eq!(db_file_state(&path).unwrap(), DbFile::Plain);
+            assert_eq!(read_back(&busy), "legacy-fixture");
+            drop(busy);
+            let c = open_connection(&path).unwrap();
+            assert_eq!(db_file_state(&path).unwrap(), DbFile::Encrypted);
+            assert_eq!(read_back(&c), "legacy-fixture");
+        }
     }
 
     #[test]

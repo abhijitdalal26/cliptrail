@@ -221,7 +221,12 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
             Ok(text_result(&out))
         }
         "get_current_clipboard" => {
-            let raw = clipd_capture::read_current()?;
+            let policy = ctx
+                .pipeline
+                .ok_or_else(|| anyhow::anyhow!("live reads unavailable"))?
+                .for_capture(true)?;
+            let raw = clipd_capture::read_current()?
+                .filter(|r| policy.permits_live_source(r.source_app.as_deref()));
             Ok(text_result(&current_clipboard_json(raw)))
         }
         "save_to_history" => {
@@ -233,7 +238,7 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
             let Some(pipeline) = ctx.pipeline else {
                 bail!("saving isn't available here");
             };
-            let outcome = pipeline.ingest(RawClip {
+            let outcome = pipeline.for_capture(false)?.ingest(RawClip {
                 content: RawContent::Text {
                     text: text.to_owned(),
                     html: None,
