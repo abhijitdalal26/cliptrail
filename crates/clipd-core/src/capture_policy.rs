@@ -5,6 +5,8 @@ use serde::Deserialize;
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Policy {
+    #[serde(flatten)]
+    formats: super::FormatRules,
     excluded_apps: Option<Vec<String>>,
     sensitive_ttl_minutes: Option<u32>,
     max_image_mb: Option<u32>,
@@ -19,6 +21,23 @@ impl Pipeline {
     /// Reuse the open encrypted store, but read the latest capture settings on
     /// every CLI/MCP request. Never fall back to defaults on a read/parse error.
     pub fn for_capture(&self, live_assistant: bool) -> Result<Self> {
+        Ok(self.capture_settings(live_assistant)?.0)
+    }
+
+    /// Apply the same format rules as the desktop to passive CLI capture.
+    /// Explicit imports still use for_capture directly.
+    pub fn ingest_watched(&self, raw: crate::RawClip) -> Result<crate::IngestOutcome> {
+        let (active, formats) = self.capture_settings(false)?;
+        if let Some(reason) = formats.blocked(
+            raw.source_app.as_deref().unwrap_or_default(),
+            (&raw.content).into(),
+        ) {
+            return Ok(super::skipped(reason));
+        }
+        active.ingest(raw)
+    }
+
+    fn capture_settings(&self, live_assistant: bool) -> Result<(Self, super::FormatRules)> {
         let policy: Policy = match std::fs::read(self.config.data_dir.join("settings.json")) {
             Ok(data) => serde_json::from_slice(&data)
                 .map_err(|_| anyhow::anyhow!("invalid capture settings"))?,
@@ -52,10 +71,13 @@ impl Pipeline {
                 mb.min(2048) as usize * 1024 * 1024
             };
         }
-        Ok(Self {
-            config,
-            store: self.store.clone(),
-        })
+        Ok((
+            Self {
+                config,
+                store: self.store.clone(),
+            },
+            policy.formats,
+        ))
     }
 
     pub fn permits_live_source(&self, source: Option<&str>) -> bool {
@@ -85,6 +107,28 @@ fn policy_refreshes_in_open_session() {
     assert!(active.permits_live_source(Some("editor")));
     assert_eq!(active.config().sensitive_ttl_ms, 120000);
     assert!(active.config().device_only);
+    std::fs::write(
+        &file,
+        r#"{"text_only_apps":["editor*"],"ignore_images":true}"#,
+    )
+    .unwrap();
+    let watched = |app: &str| {
+        p.ingest_watched(crate::RawClip {
+            content: crate::RawContent::Files(vec!["sample.txt".into()]),
+            source_app: Some(app.into()),
+            captured_at: 1,
+            source_url: None,
+        })
+        .unwrap()
+    };
+    assert!(matches!(
+        watched("Editor.exe"),
+        crate::IngestOutcome::Skipped { .. }
+    ));
+    assert!(matches!(
+        watched("other"),
+        crate::IngestOutcome::Stored { .. }
+    ));
     for key in ["skip_next", "withheld"] {
         std::fs::write(
             &file,

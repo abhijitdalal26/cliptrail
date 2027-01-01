@@ -65,10 +65,8 @@ pub struct Settings {
     pub pause_until: Option<i64>,
     pub skip_next: bool,
     pub withheld: bool,
-    pub text_only: bool,
-    pub ignore_images: bool,
-    pub ignore_files: bool,
-    pub text_only_apps: Vec<String>,
+    #[serde(flatten)]
+    pub formats: clipd_core::pipeline::FormatRules,
     pub keep_copy_dates: bool,
     pub plain_destinations: Vec<String>,
     pub fixed_reuse_order: bool,
@@ -115,10 +113,7 @@ impl Default for Settings {
             pause_until: None,
             skip_next: false,
             withheld: false,
-            text_only: false,
-            ignore_images: false,
-            ignore_files: false,
-            text_only_apps: vec![],
+            formats: Default::default(),
             keep_copy_dates: false,
             plain_destinations: Vec::new(),
             fixed_reuse_order: false,
@@ -153,8 +148,8 @@ impl Settings {
         }
         let next: Settings =
             serde_json::from_value(merged).map_err(|_| "Invalid settings value")?;
-        if next.text_only_apps.len() > 64
-            || next.text_only_apps.iter().any(|s| {
+        if next.formats.text_only_apps.len() > 64
+            || next.formats.text_only_apps.iter().any(|s| {
                 s.trim().is_empty()
                     || s.len() > 255
                     || s.contains(['/', '\\', ':'])
@@ -203,11 +198,11 @@ impl Settings {
         apps.sort();
         apps.dedup();
         self.excluded_apps = apps;
-        for name in &mut self.text_only_apps {
+        for name in &mut self.formats.text_only_apps {
             *name = name.trim().to_lowercase();
         }
-        self.text_only_apps.sort();
-        self.text_only_apps.dedup();
+        self.formats.text_only_apps.sort();
+        self.formats.text_only_apps.dedup();
         self.sensitive_ttl_minutes = self.sensitive_ttl_minutes.clamp(1, 60 * 24 * 30);
         self.retention_days = self.retention_days.filter(|d| *d > 0);
         self.max_image_mb = self.max_image_mb.min(2048);

@@ -1,41 +1,15 @@
 //! Watcher policy and local examples use the same decision function.
 use crate::{settings::Settings, state::AppState};
-use clipd_core::{RawContent, pipeline::matches_source};
+use clipd_core::pipeline::matches_source;
 use tauri::Manager;
 
-#[derive(Clone, Copy, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Format {
-    Text,
-    Image,
-    Files,
-}
-
-impl From<&RawContent> for Format {
-    fn from(value: &RawContent) -> Self {
-        match value {
-            RawContent::Text { .. } => Self::Text,
-            RawContent::Image { .. } => Self::Image,
-            RawContent::Files(_) => Self::Files,
-        }
-    }
-}
-
+pub use clipd_core::pipeline::Format;
 pub fn blocked(s: &Settings, source: Option<&str>, format: Format) -> Option<&'static str> {
     let source = source.unwrap_or_default();
     if matches_source(&s.excluded_apps, source) {
         return Some("The source application is excluded.");
     }
-    match format {
-        Format::Text => None,
-        _ if s.text_only => Some("This desktop records text only."),
-        Format::Image if s.ignore_images => Some("Image capture is disabled."),
-        Format::Files if s.ignore_files => Some("File capture is disabled."),
-        _ if matches_source(&s.text_only_apps, source) => {
-            Some("This application is limited to text.")
-        }
-        _ => None,
-    }
+    s.formats.blocked(source, format)
 }
 
 #[tauri::command]
@@ -71,8 +45,11 @@ mod tests {
     #[test]
     fn formats_prioritize_exclusions_and_handle_unknown_owners() {
         let mut s = Settings {
-            text_only_apps: vec!["editor*".into()],
-            ignore_files: true,
+            formats: clipd_core::pipeline::FormatRules {
+                text_only_apps: vec!["editor*".into()],
+                ignore_files: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(blocked(&s, Some("bitwarden.exe"), Format::Text).is_some());
@@ -80,12 +57,12 @@ mod tests {
         assert!(blocked(&s, Some("editor"), Format::Text).is_none());
         assert!(blocked(&s, None, Format::Image).is_none());
         assert!(blocked(&s, None, Format::Files).is_some());
-        s.text_only = true;
+        s.formats.text_only = true;
         assert!(blocked(&s, None, Format::Image).is_some());
         assert!(
             s.patch(serde_json::json!({"text_only_apps":["/home/path"]}))
                 .is_err()
         );
-        assert_eq!(s.text_only_apps, ["editor*"]);
+        assert_eq!(s.formats.text_only_apps, ["editor*"]);
     }
 }

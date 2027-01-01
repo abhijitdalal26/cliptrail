@@ -3,6 +3,48 @@
 #[path = "capture_policy.rs"]
 mod capture_policy;
 
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    Text,
+    Image,
+    Files,
+}
+
+impl From<&RawContent> for Format {
+    fn from(value: &RawContent) -> Self {
+        match value {
+            RawContent::Text { .. } => Self::Text,
+            RawContent::Image { .. } => Self::Image,
+            RawContent::Files(_) => Self::Files,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct FormatRules {
+    pub text_only: bool,
+    pub ignore_images: bool,
+    pub ignore_files: bool,
+    pub text_only_apps: Vec<String>,
+}
+
+impl FormatRules {
+    pub fn blocked(&self, source: &str, format: Format) -> Option<&'static str> {
+        match format {
+            Format::Text => None,
+            _ if self.text_only => Some("This desktop records text only."),
+            Format::Image if self.ignore_images => Some("Image capture is disabled."),
+            Format::Files if self.ignore_files => Some("File capture is disabled."),
+            _ if matches_source(&self.text_only_apps, source) => {
+                Some("This application is limited to text.")
+            }
+            _ => None,
+        }
+    }
+}
+
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

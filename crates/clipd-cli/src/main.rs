@@ -342,7 +342,7 @@ fn watch(pipeline: Pipeline) -> Result<()> {
         }
         match rx.recv_timeout(next_prune.saturating_duration_since(Instant::now())) {
             Ok(Event::Clip(raw)) => {
-                match pipeline.for_capture(false).and_then(|p| p.ingest(*raw)) {
+                match pipeline.ingest_watched(*raw) {
                     Ok(outcome) => print_outcome(&pipeline, &outcome),
                     // Pipeline errors never contain clip content.
                     Err(e) => eprintln!("{}  error    {e:#}", clock(now_millis())),
