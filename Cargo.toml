@@ -7,6 +7,10 @@ exclude = ["third_party"]
 # Bundled SQLite is built as SQLite3 Multiple Ciphers (encrypted databases).
 # See third_party/README.md.
 [patch.crates-io]
+dirs-sys = { path = "third_party/dirs-sys" }
+# Use the Rust standard library for hash tables across both API versions.
+std-hash-01 = { package = "foldhash", path = "third_party/std-hash-0.1" }
+std-hash-02 = { package = "foldhash", path = "third_party/std-hash-0.2" }
 libsqlite3-sys = { path = "third_party/libsqlite3-sys" }
 
 [workspace.package]

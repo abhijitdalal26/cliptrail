@@ -1,0 +1,10 @@
+[package]
+name = "foldhash"
+version = "0.1.5+cliptrail.std"
+description = "ClipTrail compatibility adapter for the standard library hasher"
+license = "MIT"
+edition = "2024"
+publish = false
+
+[lib]
+path = "lib.rs"
