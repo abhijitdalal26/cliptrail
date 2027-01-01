@@ -8,7 +8,10 @@ These changes remove both upstream foldhash packages and option-ext.
 The Linux tray now resolves dynamic symbols via the existing MIT-licensed
 dlopen2 library. The lockfile selects flate2 1.1.9 with miniz_oxide and system-deps 6.0.4
 for GTK build scripts. This removes the unused zlib-rs edge and target-lexicon.
-The full metadata check now flags 29 packages. No exceptions were granted.
+The private clipd-css-number adapter replaces upstream dtoa-short with
+the existing Ryū formatter. It emits round-trip decimals, so the number of
+digits can differ from the previous formatter. cssparser retains control of
+integer versus decimal token type. The full metadata check now flags 28 packages. No exceptions were granted.
 Run `python -B .github/scripts/check_licenses.py --strict` for the outstanding
 list. CI also checks that a resolved entry cannot quietly return.
 
