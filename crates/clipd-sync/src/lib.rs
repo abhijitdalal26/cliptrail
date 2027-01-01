@@ -179,6 +179,7 @@ pub fn status(data_dir: &Path, keystore: &dyn KeyStore) -> Result<SyncStatus> {
         .map(|d| DeviceView::from_row(d, false))
         .collect();
     st.outbox = db.outbox_len()?;
+    st.last_error = db.get("transfer_warning")?;
     st.pending_images = db.pending_blob_count()?;
     st.relays = relay_link::relay_views(&db)?;
     match space.role {
@@ -200,25 +201,49 @@ pub fn status(data_dir: &Path, keystore: &dyn KeyStore) -> Result<SyncStatus> {
 
 /// Seal a local event and append it to the hub log.
 pub(crate) fn hub_append(engine: &Engine, ev: &LocalEvent) -> Result<Option<SeqEnvelope>> {
-    let env = engine.seal(&ev.event)?;
+    let Some(env) = seal_transfer(engine, ev)? else {
+        return Ok(None);
+    };
     let hash = ev.event.hash()?;
-    let (seq, new) = engine.db.append_envelope(
+    let (seq, new) = engine.db.append_revision(
         &env,
         &engine.keys.hash_tag(&hash),
         ev.event.kind_name(),
+        Some(ev.event.revision()),
         now_millis(),
     )?;
     Ok(new.then_some(SeqEnvelope { seq, env }))
 }
 
 /// Seal a local event into the client outbox.
-pub(crate) fn client_enqueue(engine: &Engine, ev: &LocalEvent) -> Result<()> {
-    let env = engine.seal(&ev.event)?;
+pub(crate) fn client_enqueue(engine: &Engine, ev: &LocalEvent) -> Result<bool> {
+    let Some(env) = seal_transfer(engine, ev)? else {
+        return Ok(false);
+    };
     engine.db.push_outbox(
         &env,
         ev.blob.as_ref().map(|(id, h)| (id.as_str(), h.as_slice())),
         now_millis(),
-    )
+    )?;
+    Ok(true)
+}
+
+fn seal_transfer(engine: &Engine, ev: &LocalEvent) -> Result<Option<envelope::Envelope>> {
+    match engine.seal(&ev.event) {
+        Ok(env) => Ok(Some(env)),
+        Err(e)
+            if e.downcast_ref::<envelope::EnvelopeError>()
+                == Some(&envelope::EnvelopeError::TooLarge) =>
+        {
+            engine.db.set(
+                "transfer_warning",
+                "Some clips exceeded the sync transfer limit and remain on this device.",
+            )?;
+            tracing::warn!("local clip exceeds the sync transfer limit");
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Make this data dir the hub of a new space (or return the existing
@@ -281,7 +306,13 @@ fn init_hub_with(
         },
         None,
     )?;
+    if !manual_space(&space.space_id) {
+        pipeline.store().set_sync_cursor(Some(0))?;
+    }
     db.set_i64("journal_cursor", pipeline.store().journal_head()?)?;
+    if !manual_space(&space.space_id) {
+        Engine::stage_seed(&db, &pipeline)?;
+    }
     db.save_space(&space)?;
     drop((db, pipeline));
 
@@ -289,11 +320,7 @@ fn init_hub_with(
     if manual_space(&space.space_id) {
         return Ok(space);
     }
-    let events = engine.backfill(engine::BACKFILL_LIMIT)?;
-    let n = events.len();
-    for ev in &events {
-        hub_append(&engine, ev)?;
-    }
+    let n = engine.db.get_i64("seed_count")?;
     tracing::info!(space = %space.space_id, backfilled = n, "created sync space");
     Ok(space)
 }
@@ -302,6 +329,7 @@ fn init_hub_with(
 pub fn reset(data_dir: &Path, keystore: &dyn KeyStore) -> Result<()> {
     let db = open_db(data_dir)?;
     db.wipe()?;
+    open_pipeline(data_dir)?.store().set_sync_cursor(None)?;
     keystore.delete(MASTER_KEY)?;
     keystore.delete(DEVICE_TOKEN)?;
     keystore.delete(relay::RELAY_KEY)?;

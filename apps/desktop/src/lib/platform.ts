@@ -3,6 +3,7 @@
 // backend. In the browser, add `?platform=android` to preview the phone UI.
 
 import { useSyncExternalStore } from "react";
+import { isTauri } from "./api";
 
 const params = typeof location !== "undefined" ? new URLSearchParams(location.search) : null;
 
@@ -10,7 +11,8 @@ const params = typeof location !== "undefined" ? new URLSearchParams(location.se
 export const isAndroid =
   (typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent)) || params?.get("platform") === "android";
 
-/** Narrow windows get the phone layout too (handy for the browser preview). */
+/** Browser preview can use the phone layout. Desktop zoom must keep the
+ * native title bar, lock screen and keyboard commands. */
 const narrow = typeof window !== "undefined" ? window.matchMedia("(max-width: 640px)") : null;
 
 function subscribe(cb: () => void) {
@@ -20,5 +22,5 @@ function subscribe(cb: () => void) {
 
 /** True when the single-column phone layout should be used. */
 export function useMobileLayout(): boolean {
-  return useSyncExternalStore(subscribe, () => isAndroid || !!narrow?.matches);
+  return useSyncExternalStore(subscribe, () => isAndroid || (!isTauri && !!narrow?.matches));
 }

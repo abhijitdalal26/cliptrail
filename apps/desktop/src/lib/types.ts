@@ -24,7 +24,19 @@ export const ALL_KINDS: Kind[] = [
   "sensitive",
 ];
 
+export interface ClearPreview {
+  clearable: number;
+  protected: number;
+  trashed: number;
+  syncable: number;
+  keep_pinned: boolean;
+  scope: "local_only" | "all_devices";
+  revision: string;
+}
+
 export interface ClipSummary {
+  alias?: string | null;
+  match?: { field: "text" | "files" | "source_app" | "alias"; before: string; hit: string; after: string; line?: number | null } | null;
   id: string;
   kind: Kind;
   subkind: string | null;
@@ -125,8 +137,10 @@ export interface Settings {
   max_image_mb: number;
   sensitive_ttl_minutes: number;
   excluded_apps: string[];
+  mcp_live_clipboard: boolean;
   /** Strip tracking parameters from copied links before they are stored. */
   clean_links: boolean;
+  device_only: boolean;
   /** Run the LAN sync hub (changed through syncApi.setEnabled). */
   sync_enabled?: boolean;
   /** Sync hub port (changed through syncApi.setPort). */

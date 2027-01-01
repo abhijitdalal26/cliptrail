@@ -19,6 +19,8 @@ mod imageproto;
 mod maintenance;
 #[cfg(mobile)]
 mod mobile;
+#[cfg(desktop)]
+mod ocr;
 mod settings;
 #[cfg(desktop)]
 mod shortcuts;
@@ -177,11 +179,14 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            ocr::search_image_text,
+            ocr::cancel_image_search,
             commands::list_clips,
             commands::get_clip,
             commands::stats,
             commands::day_counts,
             commands::source_apps,
+            commands::set_alias,
             commands::set_pinned,
             commands::list_collections,
             commands::create_collection,
@@ -198,6 +203,7 @@ pub fn run() {
             commands::clear_count,
             commands::clear_history,
             commands::copy_clip,
+            commands::copy_joined,
             commands::paste_clip,
             commands::transform_clip,
             commands::clip_actions,
@@ -224,6 +230,7 @@ pub fn run() {
             commands::set_window_theme,
             commands::suspend_hotkeys,
             commands::backend_status,
+            commands::retry_watcher,
             commands::lock_status,
             commands::lock_unlock,
             commands::lock_enable,
@@ -264,11 +271,17 @@ pub fn run() {
 
 #[cfg(desktop)]
 fn start_watcher(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mut slot = lock(&state.watcher);
+    if slot.as_ref().is_some_and(|h| h.is_running()) {
+        return;
+    }
+    slot.take();
     let app2 = app.clone();
     match guard("clipboard watcher", || {
         clipd_capture::spawn_watcher(move |raw| on_raw_clip(&app2, raw))
     }) {
-        Ok(h) => *lock(&app.state::<AppState>().watcher) = Some(h),
+        Ok(h) => *slot = Some(h),
         Err(e) => tracing::error!("{e}"),
     }
 }
@@ -305,29 +318,52 @@ fn is_own_exe(app: &str) -> bool {
     .is_some_and(|own| own.eq_ignore_ascii_case(app))
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+struct ScreenshotSlot;
+
+#[cfg(any(windows, target_os = "linux"))]
+static MATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(any(windows, target_os = "linux"))]
+impl Drop for ScreenshotSlot {
+    fn drop(&mut self) {
+        MATCHING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// A copied image may be a screenshot the OS also saved to disk: find that
 /// file (it can land a moment after the clipboard) and link the clip to it.
 #[cfg(any(windows, target_os = "linux"))]
-fn link_screenshot(app: AppHandle, id: String, width: u32, height: u32, rgba: Vec<u8>) {
+fn link_screenshot(
+    app: AppHandle,
+    id: String,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    permit: ScreenshotSlot,
+) {
     let captured = std::time::SystemTime::now();
-    std::thread::spawn(move || {
-        let Some(path) =
-            clipd_capture::screenshot::wait_for_screenshot(width, height, &rgba, captured)
-        else {
-            return;
-        };
-        let Ok(p) = app.state::<AppState>().pipeline() else {
-            return;
-        };
-        match p.link_image_file(&id, &path.to_string_lossy()) {
-            Ok(true) => {
-                tracing::debug!(%id, "image linked to its screenshot file");
-                commands::notify_updated(&app);
+    let _ = std::thread::Builder::new()
+        .name("cliptrail-screenshot".into())
+        .spawn(move || {
+            let _permit = permit;
+            let Some(path) =
+                clipd_capture::screenshot::wait_for_screenshot(width, height, &rgba, captured)
+            else {
+                return;
+            };
+            let Ok(p) = app.state::<AppState>().pipeline() else {
+                return;
+            };
+            match p.link_image_file(&id, &path.to_string_lossy()) {
+                Ok(true) => {
+                    tracing::debug!(%id, "image linked to its screenshot file");
+                    commands::notify_updated(&app);
+                }
+                Ok(false) => {}
+                Err(e) => tracing::warn!("linking screenshot: {e}"),
             }
-            Ok(false) => {}
-            Err(e) => tracing::warn!("linking screenshot: {e}"),
-        }
-    });
+        });
 }
 
 #[cfg(desktop)]
@@ -359,7 +395,11 @@ fn on_raw_clip(app: &AppHandle, raw: RawClip) {
             width,
             height,
             rgba,
-        } => Some((*width, *height, rgba.clone())),
+        } if rgba.len() <= 48 * 1024 * 1024
+            && !MATCHING.swap(true, std::sync::atomic::Ordering::AcqRel) =>
+        {
+            Some((*width, *height, rgba.clone(), ScreenshotSlot))
+        }
         _ => None,
     };
     match guard("ingest", || p.ingest(raw)) {
@@ -369,8 +409,8 @@ fn on_raw_clip(app: &AppHandle, raw: RawClip) {
             {
                 tracing::debug!(%id, kind = kind.as_str(), "clip ingested");
                 #[cfg(any(windows, target_os = "linux"))]
-                if let Some((w, h, rgba)) = shot {
-                    link_screenshot(app.clone(), id.clone(), w, h, rgba);
+                if let Some((w, h, rgba, permit)) = shot {
+                    link_screenshot(app.clone(), id.clone(), w, h, rgba, permit);
                 }
             }
             let _ = app.emit("clips-changed", &outcome);

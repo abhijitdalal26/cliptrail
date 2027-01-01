@@ -46,6 +46,10 @@ pub struct Settings {
     pub excluded_apps: Vec<String>,
     /// Strip tracking parameters from copied links before they are stored.
     pub clean_links: bool,
+    pub device_only: bool,
+    pub mcp_live_clipboard: bool,
+    /// Absolute epoch milliseconds, or i64::MAX for an indefinite pause.
+    pub pause_until: Option<i64>,
     /// Run the LAN sync hub so paired devices share history.
     pub sync_enabled: bool,
     /// TCP port of the sync hub.
@@ -76,8 +80,14 @@ impl Default for Settings {
             retention_days: None,
             max_image_mb: 8,
             sensitive_ttl_minutes: 60 * 24,
-            excluded_apps: Vec::new(),
+            excluded_apps: clipd_core::pipeline::DEFAULT_EXCLUDED_APPS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             clean_links: false,
+            device_only: false,
+            mcp_live_clipboard: false,
+            pause_until: None,
             sync_enabled: true,
             sync_port: clipd_sync::DEFAULT_PORT,
             auto_update_check: None,
@@ -90,6 +100,22 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn patch(&mut self, patch: serde_json::Value) -> Result<(), String> {
+        let mut merged = serde_json::to_value(&*self).map_err(|_| "Invalid settings")?;
+        for (field, value) in patch.as_object().ok_or("Expected settings fields")? {
+            if matches!(
+                field.as_str(),
+                "sync_port" | "sync_enabled" | "start_at_login" | "pause_until"
+            ) || merged.get(field).is_none()
+            {
+                return Err("Unsupported settings field".into());
+            }
+            merged[field] = value.clone();
+        }
+        *self = serde_json::from_value(merged).map_err(|_| "Invalid settings value")?;
+        Ok(())
+    }
+
     pub fn path(data_dir: &Path) -> PathBuf {
         data_dir.join("settings.json")
     }
@@ -157,11 +183,27 @@ mod tests {
         // v0.1.2 wrote neither field: keep the tray icon, show the welcome once.
         let s: Settings = serde_json::from_str(r#"{"picker_shortcut":"Ctrl+Shift+V"}"#).unwrap();
         assert_eq!(s.picker_shortcut, "Ctrl+Shift+V");
+        assert!(s.excluded_apps.iter().any(|a| a == "bitwarden.exe"));
         assert!(s.show_tray_icon);
         assert!(!s.welcome_seen);
         assert!(s.kind_order.is_empty());
         // Not recorded yet: the first launch of this version records it.
         assert_eq!(s.start_at_login, None);
+    }
+
+    #[test]
+    fn patches_preserve_other_fields_and_reject_owned_settings() {
+        let mut s = Settings {
+            sync_enabled: false,
+            ..Settings::default()
+        };
+        s.patch(serde_json::json!({"excluded_apps":["private"]}))
+            .unwrap();
+        s.patch(serde_json::json!({"theme":"dark"})).unwrap();
+        assert_eq!(s.excluded_apps, ["private"]);
+        assert!(s.patch(serde_json::json!({"sync_enabled":true})).is_err());
+        assert!(!s.sync_enabled);
+        assert!(!s.mcp_live_clipboard);
     }
 
     #[test]

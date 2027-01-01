@@ -44,6 +44,11 @@ pub struct WatcherHandle {
 }
 
 impl WatcherHandle {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub fn is_running(&self) -> bool {
+        self._inner.is_running()
+    }
+
     /// Stop the watcher and wait for its thread to exit.
     pub fn stop(self) {}
 }

@@ -80,6 +80,7 @@ pub fn create_windows(app: &AppHandle, start_hidden: bool) -> tauri::Result<()> 
         if let WindowEvent::CloseRequested { api, .. } = e {
             api.prevent_close();
             let _ = main_handle.hide();
+            let _ = main_handle.emit_to(MAIN, "dashboard-hidden", ());
         }
     });
 
@@ -151,6 +152,7 @@ pub fn show_dashboard(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.unminimize();
         let _ = w.show();
+        let _ = w.emit_to(MAIN, "dashboard-shown", ());
         let _ = w.set_focus();
     }
 }
@@ -161,9 +163,25 @@ pub fn toggle_dashboard(app: &AppHandle) {
         let focused = w.is_focused().unwrap_or(false);
         if visible && focused {
             let _ = w.hide();
+            let _ = w.emit_to(MAIN, "dashboard-hidden", ());
         } else {
             show_dashboard(app);
         }
+    }
+}
+
+/// Restore the existing picker session so its copy-only instruction is visible.
+pub fn show_copy_hint(app: &AppHandle, generation: u64) {
+    if let Some(w) = app.get_webview_window(PICKER)
+        && !w.is_visible().unwrap_or(true)
+        && app
+            .state::<AppState>()
+            .picker_generation
+            .load(Ordering::SeqCst)
+            == generation
+    {
+        let _ = app.emit_to(PICKER, "picker-copy-hint", ());
+        show_picker(&w);
     }
 }
 
@@ -229,6 +247,7 @@ pub fn toggle_picker(app: &AppHandle, mode: PickerMode, anchor: Option<Rect>) {
     } else {
         let _ = w.center();
     }
+    state.picker_generation.fetch_add(1, Ordering::SeqCst);
     let _ = app.emit_to(PICKER, "picker-shown", PickerShown { mode });
     show_picker(&w);
 }

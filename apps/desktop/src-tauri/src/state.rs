@@ -53,7 +53,6 @@ pub struct Core {
     pub settings: Mutex<Settings>,
     /// Excluded apps the core ships by default (shown in Settings).
     pub default_excluded: Mutex<Vec<String>>,
-    pause: Mutex<Pause>,
     init_once: Once,
     /// No settings file existed when this process started: a fresh install.
     first_run: std::sync::atomic::AtomicBool,
@@ -63,6 +62,7 @@ pub struct Core {
 }
 
 pub struct AppState {
+    pub searches: Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicU64>>>,
     core: Arc<Core>,
     /// Window to paste into when the picker confirms.
     #[cfg(desktop)]
@@ -72,6 +72,8 @@ pub struct AppState {
     #[cfg(desktop)]
     pub hover_target: Mutex<Option<(ForeignWindow, Instant)>>,
     /// When the picker was last hidden (to make tray clicks toggle cleanly).
+    #[cfg(desktop)]
+    pub picker_generation: std::sync::atomic::AtomicU64,
     #[cfg(desktop)]
     pub picker_hidden_at: Mutex<Option<Instant>>,
     #[cfg(desktop)]
@@ -119,6 +121,7 @@ pub fn guard<T>(what: &str, f: impl FnOnce() -> anyhow::Result<T>) -> Result<T, 
 
 impl AppState {
     /// The shared core, for work that must happen off the UI thread.
+    #[cfg(desktop)]
     pub fn core_arc(&self) -> Arc<Core> {
         self.core.clone()
     }
@@ -130,11 +133,14 @@ impl AppState {
 
     pub fn with_core(core: Arc<Core>) -> AppState {
         AppState {
+            searches: Default::default(),
             core,
             #[cfg(desktop)]
             paste_target: Mutex::new(None),
             #[cfg(desktop)]
             hover_target: Mutex::new(None),
+            #[cfg(desktop)]
+            picker_generation: Default::default(),
             #[cfg(desktop)]
             picker_hidden_at: Mutex::new(None),
             #[cfg(desktop)]
@@ -171,7 +177,6 @@ impl Core {
             init_error: Mutex::new(None),
             settings: Mutex::new(Settings::default()),
             default_excluded: Mutex::new(Vec::new()),
-            pause: Mutex::new(Pause::Off),
             init_once: Once::new(),
             first_run: std::sync::atomic::AtomicBool::new(false),
         }
@@ -189,8 +194,13 @@ impl Core {
         let settings = match loaded {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!("ignoring unreadable settings: {e:#}");
-                None
+                tracing::warn!("cannot load settings: {e:#}");
+                lock(&self.settings).sync_enabled = false;
+                *lock(&self.init_error) = Some(
+                    "Cannot read settings.json. Repair the file and restart ClipTrail to resume."
+                        .into(),
+                );
+                return;
             }
         };
 
@@ -244,6 +254,7 @@ impl Core {
                 clipd_sync::unlock_data_dir(&cfg.data_dir, ks.as_ref())?;
             }
             cfg.excluded_apps = s.excluded_apps.clone();
+            cfg.device_only = s.device_only;
             cfg.sensitive_ttl_ms = s.sensitive_ttl_minutes as Millis * 60_000;
             cfg.max_image_bytes = if s.max_image_mb == 0 {
                 usize::MAX
@@ -256,6 +267,7 @@ impl Core {
 
     /// The keystore secrets live in: the injected one (Android, tests) or
     /// the platform default for this data dir.
+    #[cfg(desktop)]
     pub fn keystore(&self) -> Result<Arc<dyn KeyStore>, String> {
         if let Some(k) = &self.keystore {
             return Ok(k.clone());
@@ -265,8 +277,11 @@ impl Core {
     }
 
     /// Reopen the pipeline with new config (excluded apps / sensitive TTL).
-    pub fn reload_pipeline(&self, s: &Settings) -> Result<(), String> {
-        let p = self.open_pipeline(s)?;
+    #[cfg(desktop)]
+    pub fn reload_pipeline(&self) -> Result<(), String> {
+        let settings = lock(&self.settings);
+        self.verify_settings(&settings)?;
+        let p = self.open_pipeline(&settings)?;
         *self.pipeline.write().unwrap_or_else(|p| p.into_inner()) = Some(p);
         *lock(&self.init_error) = None;
         Ok(())
@@ -297,26 +312,79 @@ impl Core {
         lock(&self.settings).clone()
     }
 
-    /// Record the start-at-login choice (see `Settings::start_at_login`).
-    pub fn remember_autostart(&self, on: bool) {
-        let mut s = lock(&self.settings);
-        if s.start_at_login == Some(on) {
-            return;
+    fn verify_settings(&self, current: &Settings) -> Result<(), String> {
+        match Settings::load(&self.data_dir) {
+            Ok(Some(s)) if s.clone().normalized() == *current => Ok(()),
+            Ok(None) if self.is_first_run() => Ok(()),
+            _ => Err(
+                "Settings changed or cannot be read. Check settings.json and restart ClipTrail."
+                    .into(),
+            ),
         }
-        s.start_at_login = Some(on);
-        if let Err(e) = s.save(&self.data_dir) {
+    }
+
+    pub fn change_settings(
+        &self,
+        change: impl FnOnce(&mut Settings) -> Result<(), String>,
+        apply: impl Fn(&Settings, &Settings) -> Result<(), String>,
+    ) -> Result<(Settings, Settings), String> {
+        let mut current = lock(&self.settings);
+        self.verify_settings(&current)?;
+        let old = current.clone();
+        let mut next = old.clone();
+        change(&mut next)?;
+        let next = next.normalized();
+        if next == old {
+            return Ok((old, next));
+        }
+        let staged = if next.device_only != old.device_only
+            || next.excluded_apps != old.excluded_apps
+            || next.sensitive_ttl_minutes != old.sensitive_ttl_minutes
+            || next.max_image_mb != old.max_image_mb
+        {
+            Some(self.open_pipeline(&next)?)
+        } else {
+            None
+        };
+        if let Err(error) = apply(&old, &next).and_then(|()| {
+            next.save(&self.data_dir)
+                .map_err(|_| "Couldn't save settings".to_string())
+        }) {
+            apply(&next, &old).map_err(|_| {
+                "Settings failed and shortcuts could not be restored. Restart ClipTrail."
+                    .to_string()
+            })?;
+            return Err(error);
+        }
+        if let Some(p) = staged {
+            *self.pipeline.write().unwrap_or_else(|p| p.into_inner()) = Some(p);
+            *lock(&self.init_error) = None;
+        }
+        *current = next.clone();
+        Ok((old, next))
+    }
+
+    /// Record the start-at-login choice (see `Settings::start_at_login`).
+    #[cfg(any(desktop, test))]
+    pub fn remember_autostart(&self, on: bool) {
+        if let Err(e) = self.change_settings(
+            |s| {
+                s.start_at_login = Some(on);
+                Ok(())
+            },
+            |_, _| Ok(()),
+        ) {
             tracing::warn!("couldn't save settings: {e:#}");
         }
     }
 
     pub fn capture_state(&self) -> CaptureState {
-        let mut p = lock(&self.pause);
-        if let Pause::Until(t) = *p
-            && clipd_core::now_millis() >= t
-        {
-            *p = Pause::Off;
-        }
-        match *p {
+        let pause = match lock(&self.settings).pause_until {
+            Some(i64::MAX) => Pause::Indefinite,
+            Some(t) if t > clipd_core::now_millis() => Pause::Until(t),
+            _ => Pause::Off,
+        };
+        match pause {
             Pause::Off => CaptureState {
                 paused: false,
                 until: None,
@@ -336,7 +404,50 @@ impl Core {
         self.capture_state().paused
     }
 
-    pub fn set_pause(&self, p: Pause) {
-        *lock(&self.pause) = p;
+    pub fn set_pause(&self, p: Pause) -> Result<(), String> {
+        self.change_settings(
+            |s| {
+                s.pause_until = match p {
+                    Pause::Off => None,
+                    Pause::Until(t) => Some(t),
+                    Pause::Indefinite => Some(i64::MAX),
+                };
+                Ok(())
+            },
+            |_, _| Ok(()),
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_settings_write_is_retryable_and_pause_survives_restart() {
+        let dir = std::env::temp_dir().join(format!("ct-pause-{}", std::process::id()));
+        let core = Core::new(dir.clone(), None);
+        *lock(&core.settings) = Settings::default().normalized();
+        core.settings().save(&dir).unwrap();
+        let tmp = dir.join("settings.json.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(core.set_pause(Pause::Indefinite).is_err());
+        assert!(!core.is_paused());
+        std::fs::remove_dir(tmp).unwrap();
+        core.set_pause(Pause::Indefinite).unwrap();
+        let restarted = Core::new(dir.clone(), None);
+        *lock(&restarted.settings) = Settings::load(&dir).unwrap().unwrap();
+        assert!(restarted.is_paused());
+        restarted.set_pause(Pause::Until(1)).unwrap();
+        assert!(!restarted.is_paused());
+        std::fs::write(Settings::path(&dir), "{").unwrap();
+        let broken = Core::new(dir.clone(), None);
+        broken.init();
+        assert!(!broken.is_first_run() && !broken.settings().sync_enabled);
+        assert!(broken.pipeline().is_err());
+        broken.remember_autostart(true);
+        assert_eq!(std::fs::read(Settings::path(&dir)).unwrap(), b"{");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

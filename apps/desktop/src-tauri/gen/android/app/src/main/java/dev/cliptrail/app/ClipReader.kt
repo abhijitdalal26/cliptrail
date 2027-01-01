@@ -70,29 +70,47 @@ object ClipReader {
      * core (whose image codec is PNG-only). Run on a worker thread, right away: clipboard URI grants
      * only last while the clip is current.
      */
-    fun imagePng(ctx: Context, uri: Uri): ByteArray? = try {
-        val cr = ctx.contentResolver
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            null
-        } else {
-            var sample = 1
-            while (bounds.outWidth / sample > MAX_SIDE || bounds.outHeight / sample > MAX_SIDE) sample *= 2
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-            bmp?.let { b ->
-                val out = ByteArrayOutputStream()
-                b.compress(Bitmap.CompressFormat.PNG, 100, out)
-                b.recycle()
-                out.toByteArray()
+    fun imagePng(ctx: Context, uri: Uri): ByteArray? {
+        return try {
+            val cr = ctx.contentResolver
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                null
+            } else {
+                var sample = 1
+                while (bounds.outWidth / sample > MAX_SIDE || bounds.outHeight / sample > MAX_SIDE) sample *= 2
+                // A bounded PNG can go straight to Rust. It validates dimensions
+                // independently because a provider may change data between reads.
+                if (sample == 1 && bounds.outMimeType == "image/png") {
+                    cr.openInputStream(uri)?.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val chunk = ByteArray(64 * 1024)
+                        while (out.size() <= 8 * 1024 * 1024) {
+                            val count = input.read(chunk)
+                            if (count < 0) return out.toByteArray()
+                            if (count == 0) break
+                            out.write(chunk, 0, count)
+                        }
+                    }
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                bmp?.let { b ->
+                    val out = ByteArrayOutputStream()
+                    try {
+                        if (b.compress(Bitmap.CompressFormat.PNG, 100, out)) out.toByteArray() else null
+                    } finally {
+                        b.recycle()
+                    }
+                }
             }
+        } catch (e: Exception) {
+            Log.w(TAG, "image read failed: ${e.javaClass.simpleName}")
+            null
+        } catch (_: OutOfMemoryError) {
+            Log.w(TAG, "image too large to read")
+            null
         }
-    } catch (e: Exception) {
-        Log.w(TAG, "image read failed: ${e.javaClass.simpleName}")
-        null
-    } catch (_: OutOfMemoryError) {
-        Log.w(TAG, "image too large to read")
-        null
     }
 }

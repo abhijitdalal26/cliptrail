@@ -112,7 +112,7 @@ impl Store {
             "SELECT content_hash FROM (
                  SELECT content_hash, last_seen_at, id, masked, kind
                  FROM clips ORDER BY last_seen_at DESC, id DESC LIMIT ?1
-             ) WHERE masked = 0 AND kind <> 'sensitive'
+             ) WHERE masked = 0 AND kind <> 'sensitive' AND content_hash NOT IN (SELECT content_hash FROM device_only)
              ORDER BY last_seen_at DESC, id DESC",
         )?;
         let rows = stmt.query_map([limit.map(i64::from).unwrap_or(-1)], |r| r.get(0))?;
@@ -125,10 +125,45 @@ impl Store {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT content_hash FROM clips
-             WHERE device_id = ?1 AND kind = 'file' AND masked = 0",
+             WHERE device_id = ?1 AND kind = 'file' AND masked = 0 AND content_hash NOT IN (SELECT content_hash FROM device_only)",
         )?;
         let rows = stmt.query_map([device_id], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Commit the restriction first. A failed save must never leave a
+    /// previously queued or repeated copy shareable.
+    pub(crate) fn restrict_to_device(&self, hash: &[u8]) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO device_only(content_hash) VALUES(?1)",
+            [hash],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_device_only(&self, hash: &[u8]) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM device_only WHERE content_hash=?1)",
+            [hash],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn device_only_hashes(&self) -> Result<Vec<Vec<u8>>> {
+        Ok(self
+            .device_only_hashes_after(0)?
+            .into_iter()
+            .map(|(_, h)| h)
+            .collect())
+    }
+
+    pub fn device_only_hashes_after(&self, cursor: i64) -> Result<Vec<(i64, Vec<u8>)>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT seq,content_hash FROM device_only WHERE seq>?1 ORDER BY seq")?;
+        Ok(stmt
+            .query_map([cursor], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Highest journal seq so far (0 when empty). A new sync engine starts
@@ -213,15 +248,20 @@ impl Store {
     /// Full clip by dedup hash.
     pub fn get_by_hash(&self, content_hash: &[u8]) -> Result<Option<ClipWithHash>> {
         let sql = format!(
-            "SELECT {SUMMARY_COLS}, c.text, c.html, c.image_path, c.content_hash \
-             FROM visible_clips c WHERE c.content_hash = ?1"
+            "SELECT {SUMMARY_COLS}, c.text, c.html, c.image_path, c.content_hash,
+                 EXISTS(SELECT 1 FROM collections co WHERE co.id=c.collection_id AND co.device_only=1) \
+             FROM visible_clips c WHERE c.content_hash = ?1 AND NOT EXISTS (SELECT 1 FROM device_only WHERE content_hash=?1)"
         );
         Ok(self
             .conn()
             .query_row(&sql, [content_hash], |r| {
+                let mut summary = summary_from_row(r)?;
+                if r.get::<_, bool>(SUMMARY_COL_COUNT + 4)? {
+                    summary.collection_id = None;
+                }
                 Ok(ClipWithHash {
                     clip: Clip {
-                        summary: summary_from_row(r)?,
+                        summary,
                         text: r.get(SUMMARY_COL_COUNT)?,
                         html: r.get(SUMMARY_COL_COUNT + 1)?,
                         image_path: r.get(SUMMARY_COL_COUNT + 2)?,
@@ -237,7 +277,7 @@ impl Store {
     pub fn set_pinned_synced(&self, content_hash: &[u8], pinned: bool) -> Result<Option<String>> {
         self.quiet(|c| {
             Ok(c.query_row(
-                "UPDATE clips SET pinned = ?2 WHERE content_hash = ?1 AND masked = 0 RETURNING id",
+                "UPDATE clips SET pinned = ?2 WHERE content_hash = ?1 AND masked = 0 AND NOT EXISTS (SELECT 1 FROM device_only WHERE content_hash=?1) RETURNING id",
                 params![content_hash, pinned],
                 |r| r.get(0),
             )
@@ -284,6 +324,9 @@ impl Pipeline {
         }
         let store = self.store();
 
+        if store.is_device_only(&c.content_hash)? {
+            return Ok(skipped("device-only history"));
+        }
         // Known hash: merge, never duplicate.
         if let Some(id) = store.id_for_hash(&c.content_hash)? {
             store.quiet(|conn| {
@@ -465,7 +508,7 @@ impl Pipeline {
     pub fn delete_synced(&self, content_hash: &[u8], deleted_at: Millis) -> Result<Option<String>> {
         let rows: Vec<(String, Option<String>, Option<String>)> = self.store().quiet(|conn| {
             let mut stmt = conn.prepare(
-                "DELETE FROM clips WHERE content_hash = ?1 AND last_seen_at <= ?2 AND masked = 0 \
+                "DELETE FROM clips WHERE content_hash = ?1 AND last_seen_at <= ?2 AND masked = 0 AND NOT EXISTS (SELECT 1 FROM device_only WHERE content_hash=?1) \
                  RETURNING id, image_path, thumb_path",
             )?;
             let rows = stmt.query_map(params![content_hash, deleted_at], |r| {
@@ -605,6 +648,50 @@ mod tests {
         assert!(st.local_file_hashes(&local).unwrap().is_empty());
         assert_eq!(st.local_file_hashes("b").unwrap(), vec![vec![4]]);
         assert!(st.live_sync_hashes(Some(0)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn device_only_copies_cannot_reappear_in_journal_or_seeding() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        let id = text(&p, "restricted fixture");
+        assert_eq!(p.store().journal_since(0, 10).unwrap().len(), 1);
+        let mut cfg = p.config().clone();
+        cfg.device_only = true;
+        let private = Pipeline::open(cfg).unwrap();
+        assert_eq!(text(&private, "restricted fixture"), id);
+        let folder = private
+            .create_collection(crate::CollectionFields {
+                name: "local".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        private
+            .store()
+            .set_collection(&id, Some(&folder.id))
+            .unwrap();
+        assert!(p.store().collection_states().unwrap().is_empty());
+        let marks = p.store().device_only_hashes_after(0).unwrap();
+        assert_eq!(marks.len(), 1);
+        let (seq, hash) = &marks[0];
+        assert!(p.store().is_device_only(hash).unwrap());
+        assert!(p.store().get_by_hash(hash).unwrap().is_none());
+        p.store().set_pinned(&id, true).unwrap();
+        assert_eq!(p.trash(&id).unwrap(), crate::TrashOutcome::Trashed);
+        assert!(p.restore(&id).unwrap());
+        p.delete(&id).unwrap();
+        text(&p, "restricted fixture");
+        assert!(p.store().device_only_hashes_after(*seq).unwrap().is_empty());
+        assert!(p.store().live_sync_hashes(None).unwrap().is_empty());
+        assert!(p.store().journal_since(0, 100).unwrap().is_empty());
+        assert_eq!(
+            p.preview_clear(false, crate::ClearScope::AllDevices)
+                .unwrap()
+                .syncable,
+            0
+        );
+        text(&p, "different fixture");
+        assert_eq!(p.store().journal_since(0, 100).unwrap().len(), 1);
     }
 
     #[test]

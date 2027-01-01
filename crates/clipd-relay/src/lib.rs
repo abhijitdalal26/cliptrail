@@ -130,7 +130,7 @@ impl RelayConfig {
 
 #[derive(Clone, Debug)]
 enum RelayMsg {
-    Event(SeqEnvelope),
+    Event(i64),
     Revoked(String),
     SpaceDeleted,
 }
@@ -730,8 +730,8 @@ async fn post_events(
     let space = a.space.clone();
     let max = relay.cfg.max_space_bytes as i64;
     let out = blocking(move || st.push(&space, items, now_millis(), max)).await?;
-    for e in &out.fresh {
-        broadcast_to(&relay, &a.space, RelayMsg::Event(e.clone()));
+    if let Some(e) = out.fresh.last() {
+        broadcast_to(&relay, &a.space, RelayMsg::Event(e.seq));
     }
     tracing::debug!(space = %a.space, device = %a.device, new = out.fresh.len(), "events pushed");
     rejected.extend(out.rejected);
@@ -893,10 +893,28 @@ fn frame(ev: &SeqEnvelope) -> Message {
     Message::Text(json.into())
 }
 
-async fn send_backlog(relay: &Relay, space: &str, socket: &mut WebSocket, last: &mut i64) -> bool {
+async fn send_backlog(
+    relay: &Relay,
+    auth: &Authed,
+    socket: &mut WebSocket,
+    last: &mut i64,
+) -> bool {
     loop {
-        let (st, sp, since) = (relay.store.clone(), space.to_owned(), *last);
-        let page = match tokio::task::spawn_blocking(move || st.events_since(&sp, since, 200)).await
+        let (st, sp, dev, since) = (
+            relay.store.clone(),
+            auth.space.clone(),
+            auth.device.clone(),
+            *last,
+        );
+        let page = match tokio::task::spawn_blocking(move || {
+            anyhow::ensure!(
+                st.device(&sp, &dev)?
+                    .is_some_and(|d| d.revoked_at.is_none()),
+                "device revoked"
+            );
+            st.events_since(&sp, since, 200)
+        })
+        .await
         {
             Ok(Ok(p)) => p,
             _ => return false,
@@ -924,16 +942,15 @@ async fn ws_session(relay: Arc<Relay>, a: Authed, since: i64, mut socket: WebSoc
     let mut stop = relay.stop.clone();
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut check = tokio::time::interval(REVOKE_CHECK_EVERY);
-    if send_backlog(&relay, &a.space, &mut socket, &mut last).await {
+    if send_backlog(&relay, &a, &mut socket, &mut last).await {
         loop {
             tokio::select! {
                 msg = rx.recv() => match msg {
-                    Ok(RelayMsg::Event(ev)) => {
-                        if ev.seq > last {
-                            if socket.send(frame(&ev)).await.is_err() {
-                                break;
-                            }
-                            last = ev.seq;
+                    Ok(RelayMsg::Event(seq)) => {
+                        // Concurrent writers can notify out of order. A wake
+                        // is just a hint to drain the durable ordered log.
+                        if seq > last && !send_backlog(&relay, &a, &mut socket, &mut last).await {
+                            break;
                         }
                     }
                     Ok(RelayMsg::Revoked(id)) if id == a.device => {
@@ -946,7 +963,7 @@ async fn ws_session(relay: Arc<Relay>, a: Authed, since: i64, mut socket: WebSoc
                         break;
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        if !send_backlog(&relay, &a.space, &mut socket, &mut last).await {
+                        if !send_backlog(&relay, &a, &mut socket, &mut last).await {
                             break;
                         }
                     }

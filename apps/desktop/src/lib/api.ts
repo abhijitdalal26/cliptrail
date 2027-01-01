@@ -4,6 +4,7 @@
 
 import type {
   CaptureState,
+  ClearPreview,
   Clip,
   ClipSummary,
   Collection,
@@ -59,6 +60,7 @@ export const api = {
   stats: () => call<Stats>("stats"),
   dayCounts: (from: number, to: number) => call<DayCount[]>("day_counts", { from, to }),
   sourceApps: () => call<string[]>("source_apps"),
+  setAlias: (id: string, alias: string | null) => call<void>("set_alias", { id, alias }),
   setPinned: (id: string, pinned: boolean) => call<void>("set_pinned", { id, pinned }),
   listCollections: () => call<Collection[]>("list_collections"),
   createCollection: (name: string, icon: string | null, color: string | null) =>
@@ -72,29 +74,24 @@ export const api = {
   setClipCollection: (id: string, collectionId: string | null) =>
     call<void>("set_clip_collection", { id, collectionId }),
   /** Desktop: moves the clip to the trash. Android: deletes it. */
-  deleteClip: (id: string) => call<void>("delete_clip", { id }),
+  deleteClip: (id: string) => call<"trashed" | "deleted" | "missing">("delete_clip", { id }),
   /** Trashed clips, most recently deleted first (desktop). */
-  listTrash: (limit: number, before: number | null) => call<ClipSummary[]>("list_trash", { limit, before }),
+  listTrash: (limit: number, before: number | null, beforeId: string | null = null) => call<ClipSummary[]>("list_trash", { limit, before, beforeId }),
   restoreClip: (id: string) => call<boolean>("restore_clip", { id }),
   /** Delete a trashed clip for good. */
   purgeClip: (id: string) => call<void>("purge_clip", { id }),
   emptyTrash: () => call<number>("empty_trash"),
   /** "Save as…" for an image clip (decrypted PNG). Returns the path, or null if cancelled. */
   saveImage: (id: string) => call<string | null>("save_image", { id }),
-  /** How many clips "Clear history" would delete. */
-  clearCount: (keepPinned: boolean) => call<number>("clear_count", { keepPinned }),
-  /** Delete the history (and image files). By default this device only;
-   *  `everywhere` also deletes the clips on paired devices. Returns the count. */
-  clearHistory: (keepPinned: boolean, everywhere: boolean) =>
-    call<number>("clear_history", { keepPinned, everywhere }),
+  clearPreview: (keepPinned: boolean, everywhere: boolean) =>
+    call<ClearPreview>("clear_count", { keepPinned, everywhere }),
+  clearHistory: (preview: ClearPreview) => call<number>("clear_history", { preview }),
   /** With `transform`, the transformed text is written as plain text. */
-  copyClip: (id: string, plain: boolean, transform?: Transform) =>
-    call<void>("copy_clip", { id, plain, transform: transform ?? null }),
-  /** Writes the clip, hides the picker and pastes into the previous app.
-   *  Rejects with "paste-unavailable: ..." when paste-back isn't possible
-   *  (e.g. Wayland); the clip is already on the clipboard then. */
+  copyJoined: (ids: string[], separator: string) => call<void>("copy_joined", { ids, separator }),
+  copyClip: (id: string, plain: boolean, transform?: Transform, previewOnly = false) =>
+    call<void>("copy_clip", { id, plain, transform: transform ?? null, previewOnly }),
   pasteClip: (id: string, plain: boolean, transform?: Transform) =>
-    call<void>("paste_clip", { id, plain, transform: transform ?? null }),
+    call<"pasted" | "copiedOnly">("paste_clip", { id, plain, transform: transform ?? null }),
   /** The clip's text run through a transform (for previews). */
   transformClip: (id: string, transform: Transform) => call<string>("transform_clip", { id, transform }),
   /** Transforms that make sense for this clip and would change it. */
@@ -129,6 +126,9 @@ export const api = {
   setWindowTheme: (dark: boolean, panel = false) => call<void>("set_window_theme", { dark, panel }),
   /** Release the global hotkeys while Settings records a new one (desktop). */
   suspendHotkeys: (suspended: boolean) => call<void>("suspend_hotkeys", { suspended }),
+  searchImageText: (id: string, token: number) => call<string>("search_image_text", { id, token }),
+  cancelImageSearch: (token: number) => call<void>("cancel_image_search", { token }),
+  retryWatcher: () => call<void>("retry_watcher"),
   backendStatus: () => call<string | null>("backend_status"),
   /** Passphrase lock on the local keys (desktop). */
   lockStatus: () => call<LockView>("lock_status"),
@@ -138,7 +138,7 @@ export const api = {
     call<void>("lock_change", { current, new: newPassphrase }),
   lockDisable: (passphrase: string) => call<void>("lock_disable", { passphrase }),
   getSettings: () => call<SettingsView>("get_settings"),
-  updateSettings: (settings: Settings) => call<SettingsView>("update_settings", { settings }),
+  updateSettings: (settings: Partial<Settings>) => call<SettingsView>("update_settings", { settings }),
 };
 
 export type Unlisten = () => void;

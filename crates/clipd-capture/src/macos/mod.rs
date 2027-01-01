@@ -29,6 +29,10 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    pub(crate) fn is_running(&self) -> bool {
+        self._inner.is_running()
+    }
+
     pub fn spawn<F>(on_clip: F) -> Result<Self>
     where
         F: Fn(RawClip) + Send + 'static,

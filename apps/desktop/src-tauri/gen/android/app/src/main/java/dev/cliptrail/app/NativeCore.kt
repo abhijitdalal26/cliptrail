@@ -86,6 +86,9 @@ object NativeCore {
     @JvmStatic
     external fun reconnect()
 
+    @JvmStatic
+    external fun privateBytes(path: String): ByteArray?
+
     /** Returns [STORED], [BUMPED], [SKIPPED] or [FAILED]. */
     @JvmStatic
     external fun ingestText(text: String, html: String?, sourcePkg: String?, capturedAt: Long): Int

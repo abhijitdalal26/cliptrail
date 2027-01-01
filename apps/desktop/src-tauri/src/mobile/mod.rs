@@ -64,9 +64,27 @@ pub fn init(data_dir: PathBuf, keys_dir: PathBuf, device_name: String) -> &'stat
         }
     });
     env.core.init();
+    static RECOVER: std::sync::Once = std::sync::Once::new();
+    RECOVER.call_once(|| {
+        if let Ok(p) = env.core.pipeline()
+            && reconcile_imports(&p).is_err()
+        {
+            tracing::warn!("Could not migrate private files. Recovery will retry at next launch");
+        }
+    });
     // Sync runs with the process, not with the UI.
     sync::ensure_started();
+    maintenance::spawn_headless(env.core.clone());
     &env.core
+}
+
+pub fn reconcile_imports(p: &clipd_core::Pipeline) -> anyhow::Result<()> {
+    let dir = &p.config().data_dir;
+    let out = dir.join("clipboard-out");
+    if out.try_exists()? {
+        std::fs::remove_dir_all(out)?;
+    }
+    clipd_core::imported::ImportedFiles::open(dir).reconcile(|id| Ok(p.store().get(id)?.is_some()))
 }
 
 fn env() -> Result<&'static Env, String> {
@@ -163,6 +181,7 @@ pub fn run() {
             cmd::stats,
             cmd::day_counts,
             cmd::source_apps,
+            cmd::set_alias,
             cmd::set_pinned,
             cmd::list_collections,
             cmd::create_collection,
@@ -193,6 +212,7 @@ pub fn run() {
             commands::window_effects,
             commands::set_window_theme,
             commands::android_status,
+            commands::android_set_capture_on_open,
             commands::android_set_keep_alive,
             commands::android_open,
             commands::android_request_notifications,

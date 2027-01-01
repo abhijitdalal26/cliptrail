@@ -5,6 +5,7 @@ import { isTauri } from "./api";
 
 export interface AndroidStatus {
   /** "Save button in notifications" (off by default): the notification with Save clipboard, and sync. */
+  captureOnOpen: boolean;
   keepAlive: boolean;
   notificationsAllowed: boolean;
   batteryUnrestricted: boolean;
@@ -39,6 +40,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 
 export const androidApi = {
   status: () => call<AndroidStatus>("android_status"),
+  setCaptureOnOpen: (enabled: boolean) => call<AndroidStatus>("android_set_capture_on_open", { enabled }),
   setKeepAlive: (enabled: boolean) => call<AndroidStatus>("android_set_keep_alive", { enabled }),
   open: (target: SettingsScreen) => call<unknown>("android_open", { target }),
   requestNotifications: () => call<{ granted: boolean }>("android_request_notifications"),
@@ -58,6 +60,7 @@ export const androidApi = {
 // ---- browser mock ----
 
 const mock: AndroidStatus = {
+  captureOnOpen: false,
   keepAlive: true,
   notificationsAllowed: false,
   batteryUnrestricted: false,
@@ -74,6 +77,9 @@ async function mockCall(cmd: string, a: Record<string, unknown>): Promise<unknow
   await new Promise((r) => setTimeout(r, 30));
   switch (cmd) {
     case "android_status":
+      return { ...mock };
+    case "android_set_capture_on_open":
+      mock.captureOnOpen = Boolean(a.enabled);
       return { ...mock };
     case "android_set_keep_alive":
       mock.keepAlive = Boolean(a.enabled);

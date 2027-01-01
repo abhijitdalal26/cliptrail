@@ -79,7 +79,7 @@
 
 <h2 id="pair-phone">Pair a phone</h2>
 <ol class="steps-list">
-  <li>On your computer, open <strong>Settings → Devices</strong> and choose <strong>Connect phone</strong>. A QR code appears. It works once and expires after 10 minutes.</li>
+  <li>On your computer, open <strong>Settings → Devices</strong>. Choose <strong>Two-way history</strong> or <strong>Selected clips only</strong>, then select <strong>Connect phone</strong>. A QR code appears. It works once and expires after 10 minutes.</li>
   <li>On your phone, open ClipTrail and scan the code. (Android setup: <a href="android.html">Android setup</a>.)</li>
   <li>Both screens show a <strong>4-digit check code</strong>. Make sure they match. If they don't, revoke the device (below) and pair again.</li>
   <li>Done. The phone appears in the device list with a green dot while it's online.</li>
@@ -135,7 +135,7 @@ clipd sync pair "cliptrail://pair?v=1&amp;h=…"</code></pre></li>
 <p>The hub listens on TCP port <strong>47821</strong> on your local network addresses.</p>
 <ul>
   <li><strong>Windows:</strong> the first time you pair, ClipTrail asks Windows for an app-specific firewall rule scoped to devices on your local network. Approve it once; it works on Private networks and phone hotspots that Windows labels Public without changing the Wi-Fi profile.</li>
-  <li><strong>Scope:</strong> the rule is limited to the ClipTrail app and local-subnet devices. Connect phone shares eligible history in both directions. Older selected-send connections receive only explicitly sent text and links.</li>
+  <li><strong>Scope:</strong> the rule is limited to the ClipTrail app and local-subnet devices. Two-way history shares eligible history in both directions. Selected clips only receives explicitly sent text and links.</li>
   <li><strong>Linux:</strong> if you run a firewall (ufw, firewalld), allow TCP 47821 from your LAN, e.g. <code>sudo ufw allow from 192.168.0.0/16 to any port 47821 proto tcp</code>.</li>
   <li><strong>Different port:</strong> change it under <em>Settings → Devices → Network → Port</em> (1024–65535). Devices paired before the change may need to be paired again.</li>
 </ul>

@@ -59,6 +59,8 @@ toml_edit = "0.20"
 # Mica / acrylic backdrop; Windows only (Linux falls back to opaque windows).
 [target.'cfg(target_os = "windows")'.dependencies]
 window-vibrancy = "0.8"
+# On-demand OCR using only installed Windows language resources.
+windows = { version = "0.62", features = ["Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_System_WinRT"] }
 
 # macOS picker: NonactivatingPanel style mask + orderFrontRegardless so the
 # picker shows without activating the app (target app keeps focus).

@@ -31,13 +31,15 @@ export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
     ["Copy selected clip", [["Enter"]]],
     ["Copy as plain text", [["Shift", "Enter"]]],
     ["Add to / remove from favorites", [k("Ctrl+P")]],
-    ["Delete (with undo)", [["Del"]]],
-    ["Undo delete", [k("Ctrl+Z")]],
+    ["Delete (sensitive clips are permanent)", [["Del"]]],
+    ["Restore last item moved to Trash", [k("Ctrl+Z")]],
     ["Clear search / filters", [["Esc"]]],
     ["Settings", [k("Ctrl+,")]],
     ["This sheet", [["?"]]],
   ];
   const picker_: Entry[] = [
+    ["Filter by device and collection", [k("Ctrl+F")]],
+    ["Paste next item in queue", [k("Ctrl+Shift+Enter")]],
     ["Paste into the previous app", [["Enter"]]],
     ["Paste as plain text", [["Shift", "Enter"]]],
     ["Actions: clean link, color as RGB, …", [k("Ctrl+Enter"), ["→"]]],
@@ -53,7 +55,7 @@ export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal title="Keyboard shortcuts" subtitle="Everything works without a mouse" onClose={onClose} width={720}>
-      <div className="grid grid-cols-2 gap-x-8 gap-y-6 px-6 py-5">
+      <div className="grid sm:grid-cols-2 gap-x-8 gap-y-6 px-6 py-5">
         <div className="space-y-6">
           <Group title="Anywhere" entries={global} />
           <Group title="Quick picker" entries={picker_} />

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   Clock,
@@ -13,6 +13,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { appName } from "../lib/apps";
+import { api } from "../lib/api";
+import { useWindowVisible } from "../lib/windowVisibility";
 import { cx } from "../lib/cx";
 import { compact } from "../lib/format";
 import { moveKind, useKindOrder } from "../lib/kindOrder";
@@ -29,7 +31,6 @@ interface Props {
   view: View;
   onView: (v: View) => void;
   stats: Stats | null;
-  apps: string[];
   app: string | null;
   onApp: (a: string | null) => void;
   device: string | null;
@@ -48,7 +49,23 @@ export function Sidebar(p: Props) {
   const [allApps, setAllApps] = useState(false);
   const byKind = new Map(p.stats?.by_kind ?? []);
   const appCounts = new Map(p.stats?.top_apps ?? []);
-  const apps = allApps ? p.apps : p.apps.slice(0, 6);
+  const [allSources, setAllSources] = useState<string[] | null>(null);
+  const visible = useWindowVisible();
+  const topApps = [...appCounts.keys()];
+  const apps = allApps ? allSources ?? topApps : topApps.slice(0, 6);
+  // Stats already contains the ten most common apps. Avoid a second
+  // full-history GROUP BY unless the user actually opens a longer list.
+  useEffect(() => {
+    if (!visible || !allApps || (p.stats?.top_apps.length ?? 0) < 10) {
+      setAllSources(null);
+      return;
+    }
+    let active = true;
+    void api.sourceApps().then((list) => {
+      if (active) setAllSources(list);
+    }).catch(() => { if (active) setAllSources(null); });
+    return () => { active = false; };
+  }, [allApps, p.stats, visible]);
   const deviceInfo = useDeviceInfo();
   // Only worth a section once clips come from more than one device.
   const devices = (p.stats?.by_device ?? []).length > 1 ? (p.stats?.by_device ?? []) : [];
@@ -98,7 +115,7 @@ export function Sidebar(p: Props) {
   };
 
   return (
-    <nav className="flex h-full min-h-0 w-[232px] shrink-0 flex-col">
+    <nav className="flex h-full min-h-0 w-full lg:w-[232px] shrink-0 flex-col">
       <div className="scroll-y no-scrollbar min-h-0 flex-1 px-2.5 pt-1 pb-3">
         <Item
           icon={<LayoutDashboard size={15} strokeWidth={1.9} />}
@@ -191,7 +208,7 @@ export function Sidebar(p: Props) {
           </>
         )}
 
-        {p.apps.length > 0 && (
+        {topApps.length > 0 && (
           <>
             <SectionLabel>Apps</SectionLabel>
             {apps.map((a) => (
@@ -204,13 +221,13 @@ export function Sidebar(p: Props) {
                 onClick={() => p.onApp(p.app === a ? null : a)}
               />
             ))}
-            {p.apps.length > 6 && (
+            {topApps.length > 6 && (
               <button
                 onClick={() => setAllApps((v) => !v)}
                 className="flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-[12px] text-fg-3 hover:text-fg"
               >
                 <ChevronDown size={13} className={cx("transition-transform duration-150", allApps && "rotate-180")} />
-                {allApps ? "Show less" : `${p.apps.length - 6} more`}
+                {allApps ? "Show less" : "Show all apps"}
               </button>
             )}
           </>

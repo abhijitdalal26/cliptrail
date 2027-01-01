@@ -206,7 +206,7 @@ impl Store {
         Ok(self
             .conn()
             .query_row(
-                &format!("SELECT {STATE_COLS} FROM collections WHERE id = ?1"),
+                &format!("SELECT {STATE_COLS} FROM collections WHERE id = ?1 AND device_only=0"),
                 [id],
                 state_from_row,
             )
@@ -217,7 +217,7 @@ impl Store {
     pub fn collection_states(&self) -> Result<Vec<CollectionState>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(&format!(
-            "SELECT {STATE_COLS} FROM collections WHERE deleted_at IS NULL ORDER BY position"
+            "SELECT {STATE_COLS} FROM collections WHERE deleted_at IS NULL AND device_only=0 ORDER BY position"
         ))?;
         let rows = stmt.query_map([], state_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -237,7 +237,9 @@ impl Store {
             params![clip_id, collection_id],
         )?;
         if n == 0 {
-            bail!("The clip no longer exists or cannot be added to a collection because it is sensitive");
+            bail!(
+                "The clip no longer exists or cannot be added to a collection because it is sensitive"
+            );
         }
         Ok(())
     }
@@ -255,7 +257,7 @@ impl Store {
             Ok(c.query_row(
                 "UPDATE clips SET collection_id = CASE WHEN EXISTS (
                     SELECT 1 FROM collections WHERE id = ?2 AND deleted_at IS NOT NULL
-                 ) THEN NULL ELSE ?2 END WHERE content_hash = ?1 AND masked = 0 \
+                 ) THEN NULL ELSE ?2 END WHERE content_hash = ?1 AND masked = 0 AND NOT EXISTS (SELECT 1 FROM device_only WHERE content_hash=?1) \
                  RETURNING id",
                 params![content_hash, collection_id],
                 |r| r.get(0),
@@ -279,6 +281,13 @@ impl Store {
         let icon = clean_icon(st.icon.clone()).unwrap_or(None);
         let color = clean_color(st.color.clone()).unwrap_or(None);
         self.quiet(|c| {
+            if c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND device_only=1)",
+                [&st.id],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Ok(false);
+            }
             let cur: Option<(Millis, String)> = c
                 .query_row(
                     "SELECT updated_at, updated_dev FROM collections WHERE id = ?1",
@@ -355,8 +364,8 @@ impl Pipeline {
             let now = now_millis();
             tx.execute(
                 "INSERT INTO collections (id, name, icon, color, position, created_at, \
-                     updated_at, updated_dev) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
-                params![id, name, icon, color, position, now, dev],
+                     updated_at, updated_dev,device_only) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7,?8)",
+                params![id, name, icon, color, position, now, dev,self.config().device_only],
             )?;
             tx.commit()?;
         }

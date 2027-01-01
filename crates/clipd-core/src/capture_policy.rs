@@ -10,6 +10,7 @@ struct Policy {
     max_image_mb: Option<u32>,
     mcp_live_clipboard: bool,
     pause_until: Option<i64>,
+    device_only: bool,
 }
 
 impl Pipeline {
@@ -32,6 +33,7 @@ impl Pipeline {
             bail!("Live clipboard access is disabled in AI assistant settings");
         }
         let mut config = self.config.clone();
+        config.device_only = policy.device_only;
         if let Some(apps) = policy.excluded_apps {
             config.excluded_apps = apps.into_iter().map(|s| s.trim().to_lowercase()).collect();
         }
@@ -69,7 +71,7 @@ fn policy_refreshes_in_open_session() {
     let file = dir.join("settings.json");
     std::fs::write(
         &file,
-        r#"{"mcp_live_clipboard":true,"excluded_apps":["Private*"],"sensitive_ttl_minutes":2}"#,
+        r#"{"device_only":true,"mcp_live_clipboard":true,"excluded_apps":["Private*"],"sensitive_ttl_minutes":2}"#,
     )
     .unwrap();
     let active = p.for_capture(true).unwrap();
@@ -77,6 +79,7 @@ fn policy_refreshes_in_open_session() {
     assert!(!active.permits_live_source(Some("/apps/private.exe")));
     assert!(active.permits_live_source(Some("editor")));
     assert_eq!(active.config().sensitive_ttl_ms, 120000);
+    assert!(active.config().device_only);
     std::fs::write(file, "{").unwrap();
     assert!(p.for_capture(false).is_err());
     assert!(p.for_capture(true).is_err());

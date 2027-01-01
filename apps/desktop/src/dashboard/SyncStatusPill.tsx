@@ -1,8 +1,9 @@
+import { syncProgress } from "../lib/syncProgress";
 import { MonitorSmartphone } from "lucide-react";
 import { cx } from "../lib/cx";
 import { otherDevices, useSyncView } from "../lib/sync";
 
-/** Sidebar footer line: "Synced · 2 devices". Opens settings on click. */
+/** Sidebar connection status. Opens settings on click. */
 export function SyncStatusPill({ onOpen }: { onOpen: () => void }) {
   const v = useSyncView();
   if (!v || !v.enabled) return null;
@@ -16,15 +17,18 @@ export function SyncStatusPill({ onOpen }: { onOpen: () => void }) {
     label = "Sync stopped · fix";
   } else if (!st.running) {
     label = "Sync starting…";
+  } else if (syncProgress(st).pending) {
+    tone = "warn";
+    label = "Sync work pending";
   } else if (st.role === "client") {
     tone = st.connected ? "ok" : "warn";
-    label = st.connected ? `Synced with ${st.hub_name ?? "hub"}` : `${st.hub_name ?? "Hub"} offline`;
+    label = st.connected ? `Connected to ${st.hub_name ?? "hub"}` : `${st.hub_name ?? "Hub"} offline`;
   } else if (devices.length === 0) {
     label = "Sync on · pair a phone";
   } else {
     tone = online > 0 ? "ok" : "idle";
     const n = devices.length;
-    label = `${online > 0 ? "Synced" : "Sync on"} · ${n} device${n === 1 ? "" : "s"}`;
+    label = `${online} of ${n} online`;
   }
   return (
     <button

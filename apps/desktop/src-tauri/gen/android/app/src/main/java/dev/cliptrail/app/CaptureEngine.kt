@@ -53,12 +53,18 @@ object CaptureEngine {
      */
     fun manualRead(signal: Signal, read: ClipContent?, focused: Boolean, done: ((String?) -> Unit)?) {
         val verdict = if (!focused && read == null) Verdict.NO_FOCUS
-        else guard.evaluate(read?.snapshot, System.currentTimeMillis(), requireFresh = false)
-        Prefs.setLastClipTs(appContext, guard.lastSeenTimestamp)
+        else if (read?.kind == ContentKind.OTHER) Verdict.EMPTY
+        else guard.reserve(read?.snapshot)
         Log.i(TAG, "manual signal=$signal verdict=$verdict kind=${read?.kind} len=${read?.length}")
         when {
             read != null && verdict.saves && (read.kind == ContentKind.TEXT || read.kind == ContentKind.IMAGE) ->
-                save(read, null, signal) { code -> done?.invoke(NativeCore.message(appContext, code)) }
+                save(read, null, signal) { code ->
+                    val saved = code == NativeCore.STORED || code == NativeCore.BUMPED
+                    guard.complete(read.snapshot, saved)
+                    if (saved) Prefs.setLastClipTs(appContext, guard.lastSeenTimestamp)
+                    done?.invoke(NativeCore.message(appContext, code))
+                }
+            verdict == Verdict.SAVING -> done?.invoke(null)
             verdict == Verdict.DUPLICATE_SAME_CLIP -> done?.invoke(appContext.getString(R.string.msg_already_saved))
             verdict == Verdict.SENSITIVE -> done?.invoke(appContext.getString(R.string.msg_sensitive))
             read?.kind == ContentKind.OTHER -> done?.invoke(appContext.getString(R.string.msg_unsupported))
@@ -97,7 +103,10 @@ object CaptureEngine {
     /** Shared images: read now, while the share grant is alive (the caller keeps its activity open). */
     fun saveSharedImages(uris: List<Uri>, pkg: String?, done: (String) -> Unit) {
         io.execute {
-            var best = NativeCore.SKIPPED
+            var stored = 0
+            var repeated = 0
+            var failed = 0
+            var skipped = 0
             for (uri in uris.take(20)) {
                 val png = ClipReader.imagePng(appContext, uri)
                 val code = if (png == null) NativeCore.SKIPPED else try {
@@ -107,10 +116,15 @@ object CaptureEngine {
                     NativeCore.FAILED
                 }
                 finishSave(Signal.SHARE, "image", png?.size ?: 0, code)
-                if (code == NativeCore.STORED || (code == NativeCore.BUMPED && best != NativeCore.STORED)) best = code
-                if (code == NativeCore.FAILED && best == NativeCore.SKIPPED) best = code
+                when (code) {
+                    NativeCore.STORED -> stored++
+                    NativeCore.BUMPED -> repeated++
+                    NativeCore.FAILED -> failed++
+                    else -> skipped++
+                }
             }
-            main.post { done(NativeCore.message(appContext, best)) }
+            val message = imageBatchMessage(stored, repeated, skipped, failed, (uris.size - 20).coerceAtLeast(0))
+            main.post { done(message) }
         }
     }
 

@@ -138,6 +138,11 @@
             tools:replace="screenOrientation" />
 
         <provider
+          android:name=".PrivateProvider"
+          android:authorities="${applicationId}.privatefiles"
+          android:exported="false"
+          android:grantUriPermissions="true" />
+        <provider
           android:name="androidx.core.content.FileProvider"
           android:authorities="${applicationId}.fileprovider"
           android:exported="false"

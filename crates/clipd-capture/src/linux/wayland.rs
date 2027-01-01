@@ -61,6 +61,10 @@ pub(super) struct Watcher {
 }
 
 impl Watcher {
+    pub(crate) fn is_running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
     pub fn spawn<F>(on_clip: F) -> Result<Self>
     where
         F: Fn(RawClip) + Send + 'static,

@@ -19,7 +19,7 @@ use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong};
 /// Largest image we accept from Kotlin (encoded PNG bytes).
 const MAX_PNG_BYTES: usize = 40 * 1024 * 1024;
 /// Largest decoded image side (Kotlin downscales before this).
-const MAX_SIDE: u32 = 8192;
+const MAX_SIDE: u32 = 4096;
 
 fn jstr(env: &mut JNIEnv, s: &JString) -> Option<String> {
     if s.is_null() {
@@ -132,7 +132,14 @@ pub extern "system" fn Java_dev_cliptrail_app_NativeCore_ingestImage<'l>(
     let source_app = source(jstr(&mut env, &source_pkg));
     let captured_at = at(captured_at);
     catch_unwind(AssertUnwindSafe(|| {
-        let img = match image::load_from_memory_with_format(&bytes, image::ImageFormat::Png) {
+        let mut reader =
+            image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_SIDE);
+        limits.max_image_height = Some(MAX_SIDE);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        reader.limits(limits);
+        let img = match reader.decode() {
             Ok(i) => i,
             Err(e) => {
                 tracing::warn!("couldn't decode a shared image: {e}");
@@ -142,7 +149,7 @@ pub extern "system" fn Java_dev_cliptrail_app_NativeCore_ingestImage<'l>(
         if img.width() > MAX_SIDE || img.height() > MAX_SIDE {
             return 0;
         }
-        let rgba = img.to_rgba8();
+        let rgba = img.into_rgba8();
         let (width, height) = rgba.dimensions();
         code(super::ingest(RawClip {
             content: RawContent::Image {
@@ -168,4 +175,29 @@ pub extern "system" fn Java_dev_cliptrail_app_NativeCore_isPaused<'l>(
         Ok(c) if c.is_paused() => JNI_TRUE,
         _ => JNI_FALSE,
     }
+}
+
+/// Only opaque private payloads may be opened by the read-only Android provider.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_cliptrail_app_NativeCore_privateBytes<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    path: JString<'l>,
+) -> jni::sys::jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let core = super::core().ok()?;
+        let path = PathBuf::from(jstr(&mut env, &path)?).canonicalize().ok()?;
+        let root = core.data_dir.canonicalize().ok()?;
+        if !["private-imports", "clipboard-out"]
+            .iter()
+            .any(|dir| path.parent() == Some(root.join(dir).as_path()))
+        {
+            return None;
+        }
+        let bytes = clipd_core::read_image(path).ok()?;
+        Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null_mut())
 }

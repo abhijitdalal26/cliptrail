@@ -31,7 +31,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::crypto::SecretKey;
 use crate::db::{DeviceRow, Role, SpaceState};
-use crate::engine::{Engine, JOURNAL_BATCH, SyncNotice, open_db, open_pipeline};
+use crate::engine::{Engine, SyncNotice, open_db, open_pipeline};
 use crate::envelope::{Envelope, SeqEnvelope};
 use crate::keystore::{DEVICE_TOKEN, KeyStore, MASTER_KEY};
 use crate::pairing::{ClientPairing, PairResponse, PairUri};
@@ -177,19 +177,21 @@ pub async fn pair(
         crate::lock::ks_set(keystore.as_ref(), DEVICE_TOKEN, token.as_bytes())?;
         let db = open_db(&dd)?;
         let pipeline = open_pipeline(&dd)?;
+        if !uri.manual {
+            pipeline.store().set_sync_cursor(Some(0))?;
+        }
         db.set_i64("journal_cursor", pipeline.store().journal_head()?)?;
         db.set_i64("last_seq", 0)?;
+        if !uri.manual {
+            Engine::stage_seed(&db, &pipeline)?;
+        }
         db.save_space(&space)?;
         if uri.manual {
             return Ok(0);
         }
         drop((db, pipeline));
         let engine = Engine::open(&dd, &*keystore)?;
-        let events = engine.backfill(crate::engine::BACKFILL_LIMIT)?;
-        for ev in &events {
-            client_enqueue(&engine, ev)?;
-        }
-        Ok(events.len())
+        Ok(engine.db.get_i64("seed_count")? as usize)
     })
     .await?;
     tracing::info!(space = %result.space_id, backfilled, "paired with hub");
@@ -262,6 +264,7 @@ pub async fn unpair(data_dir: &Path, keystore: Arc<dyn KeyStore>) -> Result<bool
 
 #[derive(Default)]
 struct LiveState {
+    head_seq: i64,
     connected: bool,
     host: Option<String>,
     last_error: Option<String>,
@@ -403,8 +406,8 @@ impl ClientHandle {
             outbox: e.db.outbox_len()?,
             pending_images: e.db.pending_blob_count()?,
             last_seq: e.db.get_i64("last_seq")?,
-            head_seq: 0,
-            last_error: live.last_error.clone(),
+            head_seq: live.head_seq,
+            last_error: live.last_error.clone().or(e.db.get("transfer_warning")?),
             keystore: String::new(),
             relays: self.relays.views(),
         })
@@ -435,7 +438,10 @@ impl ClientHandle {
             live.connected.then(|| live.host.clone()).flatten()
         };
         match host {
-            Some(host) => fetch_blob(&self.shared, &host, &blob_id, &hash).await,
+            Some(host) => {
+                let _visible = self.shared.engine.downloads.interactive.lock().await;
+                fetch_blob(&self.shared, &host, &blob_id, &hash).await
+            }
             None => self.relays.fetch_image(&blob_id, &hash).await,
         }
     }
@@ -765,14 +771,22 @@ async fn session(sh: &Arc<Shared>) -> Result<()> {
     };
     set_connected(sh, true, Some(host.clone()));
     tracing::info!(%host, since, "connected to hub");
-    if sh.fetch_images {
-        let _ = fetch_due_blobs(sh, &host).await;
-    }
+    // Session-scoped future. Closing the connection cancels downloads.
+    let downloads = async {
+        loop {
+            if let Err(err) = fetch_due_blobs(sh, &host).await {
+                break Err::<(), _>(err);
+            }
+            let _ =
+                tokio::time::timeout(Duration::from_secs(5), sh.engine.downloads.wake.notified())
+                    .await;
+        }
+    };
+    tokio::pin!(downloads);
 
     let (mut sink, mut stream) = ws.split();
     let mut stop = sh.stop.clone();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
-    let mut blobs = tokio::time::interval(Duration::from_secs(5));
     let mut devs = tokio::time::interval(Duration::from_secs(60));
     let mut last_rx = Instant::now();
     loop {
@@ -783,6 +797,10 @@ async fn session(sh: &Arc<Shared>) -> Result<()> {
                     let frame: crate::wire::StreamFrame = serde_json::from_str(&t)
                         .context("malformed stream frame")?;
                     if frame.t == "event" {
+                        {
+                            let mut live = lock(&sh.live);
+                            live.head_seq = live.head_seq.max(frame.ev.seq);
+                        }
                         apply(sh, vec![frame.ev], &host).await?;
                     }
                 }
@@ -804,11 +822,7 @@ async fn session(sh: &Arc<Shared>) -> Result<()> {
                     bail!("hub stopped responding");
                 }
             }
-            _ = blobs.tick() => {
-                if sh.fetch_images {
-                    fetch_due_blobs(sh, &host).await?;
-                }
-            }
+            result = &mut downloads, if sh.fetch_images => return result,
             _ = devs.tick() => {
                 refresh_devices(sh, &host).await?;
             }
@@ -826,6 +840,7 @@ async fn pump_local(sh: &Shared) -> Result<usize> {
     loop {
         let engine = sh.engine.clone();
         let n = blocking(move || {
+            let _guard = lock(&engine.transition);
             let (events, cursor) = engine.collect_local()?;
             for ev in &events {
                 client_enqueue(&engine, ev)?;
@@ -835,7 +850,7 @@ async fn pump_local(sh: &Shared) -> Result<usize> {
         })
         .await?;
         total += n;
-        if n < JOURNAL_BATCH as usize {
+        if n == 0 {
             return Ok(total);
         }
     }
@@ -845,7 +860,7 @@ async fn pump_local(sh: &Shared) -> Result<usize> {
 async fn flush(sh: &Shared, host: &str) -> Result<()> {
     loop {
         let engine = sh.engine.clone();
-        let rows = blocking(move || engine.db.outbox(OUTBOX_BATCH)).await?;
+        let rows = blocking(move || engine.shareable_outbox(OUTBOX_BATCH)).await?;
         if rows.is_empty() {
             return Ok(());
         }
@@ -883,9 +898,7 @@ async fn flush(sh: &Shared, host: &str) -> Result<()> {
         let engine = sh.engine.clone();
         blocking(move || engine.db.remove_outbox(&done)).await?;
         tracing::debug!(events = n, "pushed local events");
-        if n < OUTBOX_BATCH as usize {
-            return Ok(());
-        }
+        // A short page can mean the byte budget was hit. Drain until empty.
     }
 }
 
@@ -904,6 +917,7 @@ async fn catch_up(sh: &Arc<Shared>, host: &str) -> Result<()> {
         let body = expect_ok(resp, "catch-up").await?;
         let page: crate::wire::EventsPage =
             serde_json::from_slice(&body).context("malformed events page")?;
+        lock(&sh.live).head_seq = page.head_seq;
         if page.events.is_empty() {
             return Ok(());
         }
@@ -916,11 +930,12 @@ async fn catch_up(sh: &Arc<Shared>, host: &str) -> Result<()> {
 }
 
 /// Apply hub envelopes in seq order and advance the cursor.
-async fn apply(sh: &Arc<Shared>, envs: Vec<SeqEnvelope>, host: &str) -> Result<()> {
+async fn apply(sh: &Arc<Shared>, envs: Vec<SeqEnvelope>, _host: &str) -> Result<()> {
     let engine = sh.engine.clone();
     let apply_lock = sh.apply_lock.clone();
     let (metas, changed, blobs) = blocking(move || {
         let _guard = lock(&apply_lock);
+        let _transition = lock(&engine.transition);
         let mut last = engine.db.get_i64("last_seq")?;
         let mut metas = Vec::new();
         let mut changed = 0usize;
@@ -937,9 +952,6 @@ async fn apply(sh: &Arc<Shared>, envs: Vec<SeqEnvelope>, host: &str) -> Result<(
                 engine.db.set_i64("last_seq", last)?;
                 continue;
             }
-            engine
-                .db
-                .mark_seen(&[e.env.event_id.as_str()], "hub", now_millis())?;
             match engine.apply_envelope(&e.env) {
                 Ok((kind, applied)) => {
                     if kind != "own" {
@@ -956,11 +968,16 @@ async fn apply(sh: &Arc<Shared>, envs: Vec<SeqEnvelope>, host: &str) -> Result<(
                     }
                     blobs.extend(applied.blob);
                 }
-                // A bad event must not wedge the stream: skip it.
-                Err(err) => {
-                    tracing::warn!(seq = e.seq, event = %e.env.event_id, "skipping event: {err:#}")
+                Err(err) if err.is::<crate::envelope::EnvelopeError>() => {
+                    tracing::warn!(seq = e.seq, "discarding malformed event");
                 }
+                // Leave the durable hub cursor and deduplication record
+                // untouched on I/O failures. Reconnection retries the row.
+                Err(err) => return Err(err),
             }
+            engine
+                .db
+                .mark_seen(&[&e.env.event_id], "hub", now_millis())?;
             last = e.seq;
             engine.db.set_i64("last_seq", last)?;
         }
@@ -974,14 +991,7 @@ async fn apply(sh: &Arc<Shared>, envs: Vec<SeqEnvelope>, host: &str) -> Result<(
         notice(sh, SyncNotice::ClipsChanged { count: changed });
     }
     if sh.fetch_images && !blobs.is_empty() {
-        let (sh2, host) = (sh.clone(), host.to_owned());
-        tokio::spawn(async move {
-            for (blob_id, hash) in blobs {
-                if let Err(e) = fetch_blob(&sh2, &host, &blob_id, &hash).await {
-                    tracing::debug!(blob = %blob_id, "image fetch deferred: {e:#}");
-                }
-            }
-        });
+        sh.engine.downloads.wake.notify_one();
     }
     Ok(())
 }
@@ -1004,28 +1014,25 @@ async fn refresh_devices(sh: &Shared, host: &str) -> Result<()> {
         })
         .collect();
     let engine = sh.engine.clone();
-    let changed = blocking(move || {
+    let differs = blocking(move || {
         let before = engine.db.devices()?;
         let differs = before.len() != rows.len()
             || before
                 .iter()
                 .zip(&rows)
-                .any(|(a, b)| a.id != b.id || a.name != b.name);
+                .any(|(a, b)| a.id != b.id || a.name != b.name || a.revoked_at != b.revoked_at);
         engine.db.replace_devices(&rows)?;
-        let merged = engine.merge_replaced_devices()?;
-        Ok((differs, merged))
+        Ok(differs)
     })
     .await?;
-    if changed.0 {
+    if differs {
         notice(sh, SyncNotice::StatusChanged);
-    }
-    if changed.1 > 0 {
-        notice(sh, SyncNotice::ClipsChanged { count: 0 });
     }
     Ok(())
 }
 
 async fn fetch_due_blobs(sh: &Shared, host: &str) -> Result<()> {
+    let _background = sh.engine.downloads.background.lock().await;
     let engine = sh.engine.clone();
     let due = blocking(move || engine.db.due_pending_blobs(now_millis(), 4)).await?;
     for (blob_id, hash, attempts) in due {
@@ -1052,6 +1059,11 @@ async fn fetch_due_blobs(sh: &Shared, host: &str) -> Result<()> {
 
 /// GET one sealed image and attach it. Ok(false) when the clip is gone.
 async fn fetch_blob(sh: &Shared, host: &str, blob_id: &str, hash: &[u8]) -> Result<bool> {
+    let _owner = sh.engine.downloads.claim(hash).await;
+    if sh.engine.already_attached(hash).await? {
+        sh.engine.db.remove_pending_blob(blob_id)?;
+        return Ok(true);
+    }
     let resp = send(
         sh,
         host,
@@ -1060,7 +1072,8 @@ async fn fetch_blob(sh: &Shared, host: &str, blob_id: &str, hash: &[u8]) -> Resu
         Vec::new(),
     )
     .await?;
-    let body = expect_ok(resp, "image download").await?;
+    anyhow::ensure!(resp.status().is_success(), "image download failed");
+    let body = crate::engine::image_body(resp).await?;
     let n = body.len();
     let (engine, b, h) = (sh.engine.clone(), blob_id.to_owned(), hash.to_vec());
     let attached = blocking(move || {

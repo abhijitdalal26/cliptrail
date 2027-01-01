@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { api, errorMessage } from "../lib/api";
+import type { ClearPreview } from "../lib/types";
 import { plural } from "../lib/format";
 import { otherDevices, useSyncView } from "../lib/sync";
 import { toast } from "../lib/toast";
@@ -13,40 +14,47 @@ export function ClearHistoryDialog({ onClose }: { onClose: () => void }) {
   const paired = !!sync && sync.status.configured && otherDevices(sync).length > 0;
   const [keepPinned, setKeepPinned] = useState(true);
   const [everywhere, setEverywhere] = useState(false);
-  const [count, setCount] = useState<number | null>(null);
+  const [preview, setPreview] = useState<ClearPreview | null>(null);
+  const [retry, setRetry] = useState(0);
+  const global = paired && everywhere;
+  const current = preview?.keep_pinned === keepPinned && preview.scope === (global ? "all_devices" : "local_only") ? preview : null;
+  const count = current?.clearable;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
-    setCount(null);
+    setPreview(null);
     api
-      .clearCount(keepPinned)
-      .then((n) => live && setCount(n))
+      .clearPreview(keepPinned, global)
+      .then((n) => live && setPreview(n))
       .catch((e) => live && setError(errorMessage(e)));
     return () => {
       live = false;
     };
-  }, [keepPinned]);
+  }, [keepPinned, global, retry]);
 
   const run = async () => {
+    if (!current || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const n = await api.clearHistory(keepPinned, paired && everywhere);
+      const n = await api.clearHistory(current);
       toast(
         n === 0
           ? "Nothing to clear"
-          : `Cleared ${plural(n, "clip")}${paired && everywhere ? " on all your devices" : ""}`,
+          : `Cleared ${plural(n, "clip")}${global && current.syncable ? " locally. Remote changes queued." : ""}`,
       );
       onClose();
     } catch (e) {
       setError(errorMessage(e));
+      setPreview(null);
+      setRetry((x) => x + 1);
       setBusy(false);
     }
   };
 
-  const where = paired && everywhere ? "on this device and your other devices" : "from this device";
+
   return (
     <Modal
       title="Clear history"
@@ -72,18 +80,24 @@ export function ClearHistoryDialog({ onClose }: { onClose: () => void }) {
       <div className="space-y-3 px-6 py-5">
         <p className="text-[13px] leading-[1.5] text-fg-2">
           {count == null ? (
-            "Counting clips…"
+            error ? "Review failed" : "Counting clips…"
           ) : count === 0 ? (
             "There is nothing to clear."
           ) : (
             <>
               <span className="font-semibold text-fg">{plural(count, "clip")}</span>{" "}
-              and their images will be permanently deleted {where}.
+              and their images will be permanently deleted from this device.
             </>
           )}
         </p>
+        {current && (
+          <p className="text-[13px] text-fg-2">
+            {current.protected} protected. {current.trashed} in Trash will stay there.
+            {global && ` Deletion of ${plural(current.syncable, "shared clip")} will be queued for other devices.`}
+          </p>
+        )}
         <div className="space-y-1 rounded-xl border border-line bg-panel-2 px-3.5 py-2.5">
-          <Checkbox label="Keep favorites" checked={keepPinned} onChange={setKeepPinned} disabled={busy} />
+          <Checkbox label="Keep favorites and collections" checked={keepPinned} onChange={setKeepPinned} disabled={busy} />
           {paired && (
             <Checkbox
               label="Also clear on my other devices"

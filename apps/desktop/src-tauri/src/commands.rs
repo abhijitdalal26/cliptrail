@@ -48,9 +48,29 @@ pub fn notify_updated(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub async fn list_clips(app: AppHandle, query: ListQuery) -> CmdResult<Vec<ClipSummary>> {
+pub async fn list_clips(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    query: ListQuery,
+) -> CmdResult<Vec<ClipSummary>> {
+    use std::sync::atomic::Ordering;
     let p = pipeline(&app)?;
-    blocking(move || guard("listing clips", || p.store().list(&query))).await
+    let generation = lock(&app.state::<AppState>().searches)
+        .entry(window.label().to_owned())
+        .or_default()
+        .clone();
+    let ticket = if query.before.is_none() {
+        generation.fetch_add(1, Ordering::SeqCst) + 1
+    } else {
+        generation.load(Ordering::SeqCst)
+    };
+    blocking(move || {
+        guard("listing clips", || {
+            p.store()
+                .list_cancellable(&query, move || generation.load(Ordering::SeqCst) != ticket)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -82,6 +102,14 @@ pub async fn day_counts(app: AppHandle, from: Millis, to: Millis) -> CmdResult<V
 pub async fn source_apps(app: AppHandle) -> CmdResult<Vec<String>> {
     let p = pipeline(&app)?;
     blocking(move || guard("source apps", || p.store().source_apps())).await
+}
+
+#[tauri::command]
+pub async fn set_alias(app: AppHandle, id: String, alias: Option<String>) -> CmdResult<()> {
+    let p = pipeline(&app)?;
+    blocking(move || plain(p.store().set_alias(&id, alias.as_deref()))).await?;
+    notify_updated(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -167,15 +195,24 @@ pub async fn set_clip_collection(
 }
 
 #[tauri::command]
-pub async fn delete_clip(app: AppHandle, id: String) -> CmdResult<()> {
+pub async fn delete_clip(app: AppHandle, id: String) -> CmdResult<clipd_core::TrashOutcome> {
     let p = pipeline(&app)?;
-    // Desktop has a Trash view; Android deletes for good.
     #[cfg(desktop)]
-    blocking(move || guard("deleting", || p.trash(&id).map(|_| ()))).await?;
+    let outcome = blocking(move || guard("deleting", || p.trash(&id))).await?;
     #[cfg(mobile)]
-    blocking(move || guard("deleting", || p.delete(&id))).await?;
+    let outcome = blocking(move || {
+        guard("deleting", || {
+            if p.store().get(&id)?.is_none() {
+                return Ok(clipd_core::TrashOutcome::Missing);
+            }
+            p.delete(&id)?;
+            crate::mobile::reconcile_imports(&p)?;
+            Ok(clipd_core::TrashOutcome::Deleted)
+        })
+    })
+    .await?;
     notify_updated(&app);
-    Ok(())
+    Ok(outcome)
 }
 
 /// Clips in the trash, most recently deleted first.
@@ -185,9 +222,16 @@ pub async fn list_trash(
     app: AppHandle,
     limit: u32,
     before: Option<Millis>,
+    before_id: Option<String>,
 ) -> CmdResult<Vec<clipd_core::TrashedClip>> {
     let p = pipeline(&app)?;
-    blocking(move || guard("listing trash", || p.store().list_trash(limit, before))).await
+    blocking(move || {
+        guard("listing trash", || {
+            p.store()
+                .list_trash_page(limit, before, before_id.as_deref())
+        })
+    })
+    .await
 }
 
 #[cfg(desktop)]
@@ -267,31 +311,36 @@ pub async fn save_image(app: AppHandle, id: String) -> CmdResult<Option<String>>
     Ok(Some(out.to_string_lossy().into_owned()))
 }
 
-/// How many clips "Clear history" would remove (for the confirm dialog).
+/// Preview exactly the selection and scope the user will confirm.
 #[tauri::command]
-pub async fn clear_count(app: AppHandle, keep_pinned: bool) -> CmdResult<i64> {
-    let p = pipeline(&app)?;
-    blocking(move || guard("counting clips", || p.count_clearable(keep_pinned))).await
-}
-
-/// Delete the whole history (optionally keeping pinned clips) and its image
-/// files. By default this device only, like retention: paired devices keep
-/// their copies. `everywhere` also emits delete tombstones so the sync
-/// engine clears the other devices. Returns how many clips were removed.
-#[tauri::command]
-pub async fn clear_history(
+pub async fn clear_count(
     app: AppHandle,
     keep_pinned: bool,
     everywhere: bool,
-) -> CmdResult<usize> {
+) -> CmdResult<clipd_core::ClearPreview> {
     let p = pipeline(&app)?;
     let scope = if everywhere {
         ClearScope::AllDevices
     } else {
         ClearScope::LocalOnly
     };
-    let removed =
-        blocking(move || guard("clearing history", || p.clear_history(keep_pinned, scope))).await?;
+    blocking(move || guard("counting clips", || p.preview_clear(keep_pinned, scope))).await
+}
+
+#[tauri::command]
+pub async fn clear_history(app: AppHandle, preview: clipd_core::ClearPreview) -> CmdResult<usize> {
+    let p = pipeline(&app)?;
+    let everywhere = preview.scope == ClearScope::AllDevices;
+    let keep_pinned = preview.keep_pinned;
+    let removed = blocking(move || {
+        guard("clearing history", || {
+            let removed = p.clear_confirmed(&preview)?;
+            #[cfg(mobile)]
+            crate::mobile::reconcile_imports(&p)?;
+            Ok(removed)
+        })
+    })
+    .await?;
     tracing::info!(removed, keep_pinned, everywhere, "history cleared");
     notify_updated(&app);
     if everywhere && removed > 0 {
@@ -314,6 +363,9 @@ pub fn write_back(p: &Pipeline, id: &str, plain: bool) -> CmdResult<Kind> {
     let joined_paths = clip.summary.files.join("\n");
     guard("writing to clipboard", || {
         let has_files = !clip.summary.files.is_empty();
+        if plain && has_files {
+            p.protect_derived_text([id], &joined_paths)?;
+        }
         let png;
         let content = match kind {
             Kind::Image => match clip.image_path.as_deref() {
@@ -368,6 +420,7 @@ fn write_back_with(
     };
     let text = transformed_text(p, id, t)?;
     guard("writing to clipboard", || {
+        p.protect_derived_text([id], &text)?;
         clipd_capture::write_clip(WriteContent::Text {
             text: &text,
             html: None,
@@ -375,6 +428,56 @@ fn write_back_with(
     })?;
     tracing::debug!(%id, transform = ?t, "wrote transformed clip to clipboard");
     Ok(())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn copy_joined(app: AppHandle, ids: Vec<String>, separator: String) -> CmdResult<()> {
+    let p = pipeline(&app)?;
+    blocking(move || {
+        guard("joining clips", || {
+            anyhow::ensure!(
+                (1..=20).contains(&ids.len()) && separator.len() <= 256,
+                "Invalid selection"
+            );
+            let mut joined = String::new();
+            for (i, id) in ids.iter().enumerate() {
+                let clip = p
+                    .store()
+                    .get(id)?
+                    .ok_or_else(|| anyhow::anyhow!("Clip no longer available"))?;
+                anyhow::ensure!(
+                    !clip.summary.masked
+                        && !matches!(
+                            clip.summary.kind,
+                            Kind::Sensitive | Kind::File | Kind::Image
+                        )
+                        && clip
+                            .summary
+                            .expires_at
+                            .is_none_or(|t| t > clipd_core::now_millis()),
+                    "Only ordinary text clips can be combined"
+                );
+                let text = clip
+                    .text
+                    .ok_or_else(|| anyhow::anyhow!("Text unavailable"))?;
+                if i > 0 {
+                    joined.push_str(&separator);
+                }
+                anyhow::ensure!(
+                    joined.len() + text.len() <= 2 * 1024 * 1024,
+                    "Combined text exceeds 2 MiB"
+                );
+                joined.push_str(&text);
+            }
+            p.protect_derived_text(ids.iter().map(String::as_str), &joined)?;
+            clipd_capture::write_clip(WriteContent::Text {
+                text: &joined,
+                html: None,
+            })
+        })
+    })
+    .await
 }
 
 /// Preview of a transform: the text that copy/paste with it would write.
@@ -425,8 +528,7 @@ fn note_transform_write(app: &AppHandle, transform: Option<Transform>) {
 }
 
 /// Write the clip, hide the picker and paste into the window that was
-/// focused before it opened. Errors when paste-back isn't possible (no
-/// target, e.g. Wayland); the clip is on the clipboard in that case.
+/// focused before it opened. A rejected paste still leaves one successful copy.
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn paste_clip(
@@ -434,18 +536,35 @@ pub async fn paste_clip(
     id: String,
     plain: bool,
     transform: Option<Transform>,
-) -> CmdResult<()> {
+) -> CmdResult<&'static str> {
     let p = pipeline(&app)?;
+    let generation = app
+        .state::<AppState>()
+        .picker_generation
+        .load(std::sync::atomic::Ordering::SeqCst);
     let target = *lock(&app.state::<AppState>().paste_target);
     note_transform_write(&app, transform);
     blocking(move || write_back_with(&p, &id, plain, transform)).await?;
     let Some(target) = target else {
-        return Err("paste-unavailable: no window to paste into".into());
+        return Ok("copiedOnly");
     };
+    if generation
+        != app
+            .state::<AppState>()
+            .picker_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Ok("copiedOnly");
+    }
     windows::hide_picker(&app);
-    blocking(move || guard("paste", || clipd_capture::paste_into(target)))
+    if blocking(move || guard("paste", || clipd_capture::paste_into(target)))
         .await
-        .map_err(|e| format!("paste-unavailable: {e}"))
+        .is_err()
+    {
+        windows::show_copy_hint(&app, generation);
+        return Ok("copiedOnly");
+    }
+    Ok("pasted")
 }
 
 #[cfg(desktop)]
@@ -562,12 +681,13 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> CmdResult<()> {
     Ok(())
 }
 
-pub fn pause(app: &AppHandle, p: Pause) {
+pub fn pause(app: &AppHandle, p: Pause) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    state.set_pause(p);
+    state.set_pause(p)?;
     tracing::info!(?p, "capture pause changed");
     let _ = app.emit("capture-changed", state.capture_state());
     tray::refresh(app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -577,17 +697,17 @@ pub fn capture_state(app: AppHandle) -> CaptureState {
 
 /// `minutes`: None = until resumed.
 #[tauri::command]
-pub fn pause_capture(app: AppHandle, minutes: Option<u32>) {
+pub fn pause_capture(app: AppHandle, minutes: Option<u32>) -> CmdResult<()> {
     let p = match minutes {
         Some(m) => Pause::Until(clipd_core::now_millis() + m as Millis * 60_000),
         None => Pause::Indefinite,
     };
-    pause(&app, p);
+    pause(&app, p)
 }
 
 #[tauri::command]
-pub fn resume_capture(app: AppHandle) {
-    pause(&app, Pause::Off);
+pub fn resume_capture(app: AppHandle) -> CmdResult<()> {
+    pause(&app, Pause::Off)
 }
 
 /// Whether paste-back can post synthetic input. Always true off macOS;
@@ -639,7 +759,27 @@ pub fn set_window_theme(app: AppHandle, dark: bool) {
 
 #[tauri::command]
 pub fn backend_status(app: AppHandle) -> Option<String> {
-    app.state::<AppState>().init_error()
+    let state = app.state::<AppState>();
+    let error = state.init_error();
+    #[cfg(desktop)]
+    if error.is_none()
+        && !lock(&state.watcher)
+            .as_ref()
+            .is_some_and(|h| h.is_running())
+    {
+        return Some("Clipboard watcher stopped".into());
+    }
+    error
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn retry_watcher(app: AppHandle) -> CmdResult<()> {
+    pipeline(&app)?;
+    crate::start_watcher(&app);
+    let _ = app.emit("backend-changed", ());
+    tray::refresh(&app);
+    backend_status(app).map_or(Ok(()), Err)
 }
 
 #[derive(Serialize)]
@@ -715,10 +855,10 @@ pub async fn lock_unlock(app: AppHandle, passphrase: String) -> CmdResult<()> {
     let ks = core.keystore()?;
     blocking(move || {
         clipd_sync::lock::unlock(&*ks, &passphrase).map_err(|e| format!("{e:#}"))?;
-        let s = core.settings();
-        core.reload_pipeline(&s)
+        core.reload_pipeline()
     })
     .await?;
+    crate::sync::start_if_enabled(&app);
     let _ = app.emit("backend-changed", ());
     let _ = app.emit("clips-updated", ());
     Ok(())
@@ -764,37 +904,27 @@ pub fn get_settings(app: AppHandle) -> SettingsView {
 }
 
 #[tauri::command]
-pub async fn update_settings(app: AppHandle, settings: Settings) -> CmdResult<SettingsView> {
+pub async fn update_settings(
+    app: AppHandle,
+    settings: serde_json::Value,
+) -> CmdResult<SettingsView> {
     let state = app.state::<AppState>();
-    let old = state.settings();
-    let new = Settings {
-        start_at_login: old.start_at_login,
-        ..settings
-    }
-    .normalized();
-    if new == old {
+    let (old, new) = state.change_settings(
+        |s| s.patch(settings),
+        |before, after| {
+            #[cfg(desktop)]
+            if before.picker_shortcut != after.picker_shortcut
+                || before.dashboard_shortcut != after.dashboard_shortcut
+            {
+                return shortcuts::apply(&app, after);
+            }
+            #[cfg(mobile)]
+            let _ = (before, after);
+            Ok(())
+        },
+    )?;
+    if old == new {
         return Ok(settings_view(&app));
-    }
-
-    #[cfg(desktop)]
-    {
-        let hotkeys_changed = new.picker_shortcut != old.picker_shortcut
-            || new.dashboard_shortcut != old.dashboard_shortcut;
-        if hotkeys_changed && let Err(e) = shortcuts::apply(&app, &new) {
-            let _ = shortcuts::apply(&app, &old);
-            return Err(e);
-        }
-    }
-
-    *lock(&state.settings) = new.clone();
-    new.save(&state.data_dir)
-        .map_err(|e| format!("Couldn't save settings: {e:#}"))?;
-
-    if new.excluded_apps != old.excluded_apps
-        || new.sensitive_ttl_minutes != old.sensitive_ttl_minutes
-        || new.max_image_mb != old.max_image_mb
-    {
-        state.reload_pipeline(&new)?;
     }
     if new.retention_days != old.retention_days && new.retention_days.is_some() {
         let app2 = app.clone();

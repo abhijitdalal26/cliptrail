@@ -6,6 +6,7 @@
 //!
 //! Rule: never log or put clip content into errors. Log ids, kinds, sizes.
 
+pub mod backup;
 pub mod classify;
 pub mod collections;
 pub mod dbkey;

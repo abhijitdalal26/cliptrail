@@ -17,6 +17,11 @@ object Prefs {
      * which also keeps sync with the paired computer alive. Off by default (an always-on notification
      * is opt-in; the tile, icon shortcut, widget and Share work without it).
      */
+    fun captureOnOpen(ctx: Context): Boolean = sp(ctx).getBoolean("captureOnOpen", false)
+
+    fun setCaptureOnOpen(ctx: Context, on: Boolean): Boolean =
+        sp(ctx).edit().putBoolean("captureOnOpen", on).commit()
+
     fun keepAlive(ctx: Context): Boolean = sp(ctx).getBoolean("keepAlive", false)
 
     fun setKeepAlive(ctx: Context, on: Boolean) {

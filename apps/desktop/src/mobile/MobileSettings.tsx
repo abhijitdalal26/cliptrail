@@ -1,3 +1,4 @@
+import { syncProgress } from "../lib/syncProgress";
 import { useEffect, useRef, useState } from "react";
 import { formatDistanceToNowStrict } from "date-fns";
 import {
@@ -89,7 +90,7 @@ export function MobileSettings({
   const save = async (patch: Partial<Settings>, field: string) => {
     if (!view) return;
     try {
-      setView(await api.updateSettings({ ...view.settings, ...patch }));
+      setView(await api.updateSettings(patch));
       setErrors((e) => ({ ...e, [field]: null }));
     } catch (e) {
       setErrors((x) => ({ ...x, [field]: errorMessage(e) }));
@@ -138,6 +139,12 @@ export function MobileSettings({
               </Section>
 
               <Section title="Privacy">
+                <Row title="Keep new copies on this device"
+                  desc="New captures stay out of sync even if you turn this off later. This cannot recall copies already shared."
+                  error={errors.deviceOnly}>
+                  <Switch label="Keep new copies on this device" checked={s.device_only}
+                    onChange={(v) => void save({ device_only: v }, "deviceOnly")} />
+                </Row>
                 <Row
                   title="Clean links"
                   desc="Remove tracking parameters (utm_*, fbclid, …) from links you copy."
@@ -164,7 +171,7 @@ export function MobileSettings({
                 </Row>
                 <div className="flex items-start gap-2 px-4 py-3 text-[12px] leading-[1.45] text-fg-3">
                   <ShieldCheck size={14} className="mt-[1px] shrink-0 text-success" />
-                  Copies an app marks as sensitive (passwords) and copies made in password managers are never saved.
+                  ClipTrail skips clipboard items marked sensitive. Android can hide the source app, so exclusions may miss password manager copies.
                 </div>
               </Section>
 
@@ -259,7 +266,7 @@ function CaptureSection({
           <li>
             Select text › ⋮ › <span className="font-medium text-fg-2">Save to ClipTrail</span>.
           </li>
-          <li>Opening ClipTrail, or its save button, saves what's on the clipboard.</li>
+          <li>Tap Save clipboard in ClipTrail to save the current item.</li>
         </ul>
         {st && st.lastCaptureAt > 0 && (
           <div className="mt-2.5 text-[12px] text-fg-3">
@@ -269,6 +276,12 @@ function CaptureSection({
         )}
       </div>
 
+      <Row title="Save clipboard on open"
+        desc="Off by default, including after upgrading. Leave off for manual saves only. When on, opening or returning to ClipTrail reads the clipboard even when Android hides the source app."
+        error={error}>
+        <Switch label="Save clipboard on open" checked={st?.captureOnOpen ?? false}
+          disabled={!st} onChange={(v) => run(() => androidApi.setCaptureOnOpen(v))} />
+      </Row>
       <Row
         title="Save button in notifications"
         desc="Keeps a quiet ClipTrail notification with a Save clipboard button, and keeps sync with your computer going while ClipTrail is closed."
@@ -447,6 +460,7 @@ function DevicesSection({ pairLink, onPairLinkUsed }: { pairLink: string | null;
 
   if (!v) return null;
   const st = v.status;
+  const { gap, pending } = syncProgress(st);
   const isClient = st.configured && st.role === "client";
   const hub = otherDevices(v).find((d) => d.id !== st.device_id && !d.is_self);
   const HubIcon = platformIcon(hub?.platform ?? "windows");
@@ -547,7 +561,7 @@ function DevicesSection({ pairLink, onPairLinkUsed }: { pairLink: string | null;
                 {!v.enabled
                   ? "Sync is off"
                   : st.connected
-                    ? st.space_id?.startsWith("manual-") ? "Connected · receiving selected clips" : "Connected · syncing"
+                    ? st.space_id?.startsWith("manual-") ? "Connected · receiving selected clips" : pending ? "Connected · work pending" : "Connected"
                     : `Not connected${st.last_error ? ` · ${st.last_error}` : " · same Wi-Fi?"}`}
               </div>
             </div>
@@ -587,8 +601,9 @@ function DevicesSection({ pairLink, onPairLinkUsed }: { pairLink: string | null;
               </Button>
             </div>
           )}
-          {(st.outbox > 0 || st.pending_images > 0) && (
+          {pending && (
             <div className="px-4 py-2.5 text-[12px] text-fg-3">
+              {gap > 0 && `Sequence gap of ${gap}. `}
               {st.outbox > 0 && `${st.outbox} change${st.outbox === 1 ? "" : "s"} waiting to send. `}
               {st.pending_images > 0 && `${st.pending_images} image${st.pending_images === 1 ? "" : "s"} to fetch.`}
             </div>

@@ -182,7 +182,7 @@ impl Pipeline {
         // even if copying the row and deleting it straddled a millisecond.
         tx.execute(
             "UPDATE trash SET deleted_at = (SELECT at FROM clip_journal ORDER BY seq DESC LIMIT 1)
-             WHERE id = ?1",
+             WHERE id = ?1 AND content_hash NOT IN (SELECT content_hash FROM device_only)",
             [id],
         )?;
         tx.commit()?;

@@ -42,7 +42,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
   const save = async (patch: Partial<Settings>, field: string) => {
     try {
-      const v = await api.updateSettings({ ...s, ...patch });
+      const v = await api.updateSettings(patch);
       setView(v);
       setErrors((e) => ({ ...e, [field]: null }));
       return true;
@@ -123,7 +123,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
         <DevicesSection />
 
-        <AssistantsSection />
+        <AssistantsSection live={s.mcp_live_clipboard} errorLive={errors.live}
+          onLive={(on) => void save({ mcp_live_clipboard: on }, "live")} />
 
         <Section title="Shortcuts">
           <Row title="Quick picker" desc="Search and paste from anywhere." error={errors.picker ?? pickerHkErr}>
@@ -171,6 +172,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </Section>
 
         <Section title="Privacy">
+          <Row title="Keep new copies on this device"
+            desc="New captures stay out of sync even if you turn this off later. This cannot recall copies already shared."
+            error={errors.deviceOnly}>
+            <Switch label="Keep new copies on this device" checked={s.device_only}
+              onChange={(v) => void save({ device_only: v }, "deviceOnly")} />
+          </Row>
           <Row
             title="Clean links automatically"
             desc="Remove tracking parameters (utm_*, fbclid, gclid, …) from links when you copy them."

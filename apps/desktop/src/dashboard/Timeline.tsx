@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, type ReactNode } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ClipboardCopy, SearchX, Trash2 } from "lucide-react";
 import { dayKey, dayLabel, plural } from "../lib/format";
@@ -6,6 +6,7 @@ import { MOD } from "../lib/hooks";
 import type { ClipSummary } from "../lib/types";
 import { Kbd } from "../components/ui";
 import { ClipCard } from "./ClipCard";
+import { useScrollAnchor } from "../lib/useScrollAnchor";
 
 type Row =
   | { type: "top" }
@@ -29,9 +30,12 @@ interface Props {
   top: ReactNode;
   /** Phone layout: touch wording in the empty state. */
   mobile?: boolean;
+  queue?: string[];
+  onToggleQueue?: (clip: ClipSummary) => void;
+  onActiveOption?: (id: string | null) => void;
   onLoadMore: () => void;
   onSelect: (id: string) => void;
-  onCopy: (id: string) => void;
+  onCopy: (id: string) => Promise<boolean>;
   onTogglePin: (c: ClipSummary) => void;
   /** Trash: group by deletion day, no copy/favorite controls, trash empty state. */
   trash?: boolean;
@@ -83,6 +87,8 @@ export const Timeline = forwardRef<TimelineHandle, Props>(function Timeline(p, r
     },
   });
 
+  useScrollAnchor(v, rows, (row) => row.type === "clip" ? row.clip.id : null);
+
   useImperativeHandle(
     ref,
     () => ({
@@ -97,6 +103,12 @@ export const Timeline = forwardRef<TimelineHandle, Props>(function Timeline(p, r
 
   // Infinite scroll: load the next page when the "more" row is rendered.
   const vItems = v.getVirtualItems();
+  const active = vItems.some(({ index }) => {
+    const row = rows[index];
+    return row.type === "clip" && row.clip.id === p.selectedId;
+  }) ? p.selectedId : null;
+  const { onActiveOption } = p;
+  useLayoutEffect(() => { onActiveOption?.(active); }, [active, onActiveOption]);
   const lastIndex = vItems.length ? vItems[vItems.length - 1].index : -1;
   const { hasMore, loading, onLoadMore } = p;
   useEffect(() => {
@@ -106,7 +118,7 @@ export const Timeline = forwardRef<TimelineHandle, Props>(function Timeline(p, r
   const empty = !p.loading && p.items.length === 0;
 
   return (
-    <div ref={scrollRef} className="scroll-y h-full min-h-0 [overflow-anchor:none]" role="listbox" aria-label="Clips">
+    <div id="timeline-results" ref={scrollRef} className="scroll-y h-full min-h-0 [overflow-anchor:none]" role="listbox" aria-label="Clips">
       <div className="relative w-full" style={{ height: v.getTotalSize() }}>
         {vItems.map((vi) => {
           const r = rows[vi.index];
@@ -144,6 +156,8 @@ export const Timeline = forwardRef<TimelineHandle, Props>(function Timeline(p, r
                     onSelect={p.onSelect}
                     onCopy={p.onCopy}
                     onTogglePin={p.onTogglePin}
+                    queued={p.queue?.includes(r.clip.id)}
+                    onToggleQueue={p.onToggleQueue}
                     readOnly={p.trash}
                     mobile={p.mobile}
                   />

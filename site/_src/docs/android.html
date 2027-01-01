@@ -12,10 +12,10 @@ desc: Set up the {{B}} Android app: install the APK, add the Save clipboard tile
   <li>the <strong>Save clipboard</strong> Quick Settings tile;</li>
   <li>long-press the {{B}} icon → <strong>Save clipboard</strong> (drag it out for a one-tap home screen button), or the <strong>Save clipboard</strong> widget;</li>
   <li><strong>Share → Save to {{B}}</strong> from any app (text and images), or select text and pick <strong>Save to {{B}}</strong> from the selection menu;</li>
-  <li>opening {{B}}, or its save button;</li>
+  <li>the in-app <strong>Save clipboard</strong> button. Reading on open or resume is optional and off by default.</li>
   <li>optionally, a <strong>Save clipboard</strong> button on a {{B}} notification.</li>
 </ul>
-<p>Going the other way needs nothing: once the two are paired, what you copy on your computer shows up in the phone's history by itself. Tap it to copy.</p>
+<p>With two-way history enabled, what you copy on your computer shows up in the phone's history by itself. Tap it to copy.</p>
 <p>On Android 12 and newer you'll see a short "{{B}} pasted from your clipboard" message after each save. That's Android telling you an app read the clipboard; it's expected.</p>
 
 <h2 id="install">1. Install the APK</h2>
@@ -55,15 +55,15 @@ desc: Set up the {{B}} Android app: install the APK, add the Save clipboard tile
 <p>From then on, copies on either device appear in the other's history. On the phone, tap a clip to copy it, then paste anywhere; tap <strong>›</strong> or long-press a clip to open it. Details in <a href="sync.html">Sync your devices</a>.</p>
 
 <h2 id="files">Files you copied on the computer</h2>
-<p>When you copy a file in File Explorer, only its name and folder sync to the phone. Open an image file there to see a preview, then <strong>Copy</strong> (paste it into WhatsApp, Gmail…) or <strong>Save to phone</strong> (Pictures › ClipTrail). The image comes from your computer when you tap, so copying fifty photos doesn't fill your phone; your computer needs to be on and on the same network. For any other file (a PDF, a document, a zip), open the clip and tap <strong>Import</strong> next to the file: it is fetched from your computer, encrypted on the way, and saved to Downloads › ClipTrail, then <strong>Open</strong> and <strong>Share</strong> appear. Files you don't import never leave your computer (64 MB per file at most).</p>
+<p>When you copy a file in File Explorer, only its name and folder sync to the phone. Open an image file there to see a preview, then <strong>Copy</strong> (paste it into WhatsApp, Gmail…) or <strong>Save to phone</strong> (Pictures › ClipTrail). The image comes from your computer when you tap, so copying fifty photos doesn't fill your phone; your computer needs to be on and on the same network. For any other file (a PDF, a document, a zip), open the clip and tap <strong>Import</strong> next to the file: it is fetched from your computer, encrypted on the way and stored privately. Use <strong>Save</strong> to keep a separate copy in Downloads › ClipTrail. Files you don't import never leave your computer (64 MB per file at most).</p>
 
 <h2 id="updates">Updates</h2>
 <p>Android doesn't update apps installed from a file by themselves. Tap <em>Settings → Updates → Check now</em> and {{B}} tells you when a new version is out, with a <strong>Download</strong> button. Install it over the old one; your history is kept.</p>
 
 <h2 id="privacy">Privacy on Android</h2>
 <ul>
-  <li>{{B}} reads the clipboard only when you ask it to (the button, tile, share or text menu, or opening the app). It has no accessibility service and never sees your screen.</li>
-  <li>Clips marked sensitive by the app you copied from (Android's "sensitive" flag, which password managers set) are skipped.</li>
+  <li>{{B}} reads the clipboard only when you ask it to (the button, tile, share or text menu, or opening the app if you enabled that option). It has no accessibility service and never sees your screen.</li>
+  <li>ClipTrail skips clipboard items marked sensitive. Android may hide the source app, so exclusions cannot catch every password manager copy.</li>
   <li>Sync keys stay on the phone, in the app's private storage. The app only talks to your own hub on your local network.</li>
 </ul>
 <p>Something not working? See <a href="troubleshooting.html#android">Troubleshooting → Android</a>.</p>

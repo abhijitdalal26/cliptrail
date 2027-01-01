@@ -5,6 +5,24 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 class ClipGuardTest {
+    @Test fun partialImportsReportEveryOutcome() {
+        assertEquals("12 saved · 3 updated · 2 skipped · 3 failed · 7 over the 20-image limit",
+            imageBatchMessage(12, 3, 2, 3, 7))
+    }
+
+    @Test fun failedSaveCanBeRetriedWithoutDuplicatingPendingOrSuccessfulWrites() {
+        val guard = ClipGuard()
+        val clip = ClipSnapshot(123, "digest", false)
+        assertEquals(Verdict.ACCEPTED, guard.reserve(clip))
+        assertEquals(Verdict.SAVING, guard.reserve(clip))
+        guard.complete(clip, false)
+        assertEquals(0L, guard.lastSeenTimestamp)
+        assertEquals(Verdict.ACCEPTED, guard.reserve(clip))
+        guard.complete(clip, true)
+        assertEquals(123L, guard.lastSeenTimestamp)
+        assertEquals(Verdict.DUPLICATE_SAME_CLIP, guard.reserve(clip))
+    }
+
     private val now = 1_800_000_000_000L
     private fun snap(ts: Long, hash: String?, sensitive: Boolean = false) = ClipSnapshot(ts, hash, sensitive)
 

@@ -207,6 +207,23 @@ pub async fn update_install(app: AppHandle) -> CmdResult<()> {
     }
 }
 
+fn check_due(consent: Option<bool>, uptime: Duration, since_last: Option<Duration>) -> bool {
+    consent == Some(true)
+        && since_last.map_or(uptime >= FIRST_CHECK_DELAY, |elapsed| {
+            elapsed >= CHECK_EVERY
+        })
+}
+
+#[test]
+fn no_background_checks_without_explicit_consent() {
+    for pref in [None, Some(false)] {
+        assert!(!check_due(pref, CHECK_EVERY, None));
+        assert!(!check_due(pref, CHECK_EVERY, Some(CHECK_EVERY)));
+    }
+    assert!(check_due(Some(true), FIRST_CHECK_DELAY, None));
+    assert!(!check_due(Some(true), CHECK_EVERY, Some(Duration::ZERO)));
+}
+
 /// Background checks, only while "Check for updates automatically" is on:
 /// ~30 s after launch, then every 24 h. Looks at the setting every tick, so
 /// turning it on starts checking within a minute and off stops immediately.
@@ -218,14 +235,11 @@ pub fn spawn(app: AppHandle) {
             let mut last: Option<Instant> = None;
             loop {
                 std::thread::sleep(TICK);
-                if app.state::<AppState>().settings().auto_update_check != Some(true) {
-                    continue;
-                }
-                let due = match last {
-                    None => started.elapsed() >= FIRST_CHECK_DELAY,
-                    Some(t) => t.elapsed() >= CHECK_EVERY,
-                };
-                if !due {
+                if !check_due(
+                    app.state::<AppState>().settings().auto_update_check,
+                    started.elapsed(),
+                    last.map(|t| t.elapsed()),
+                ) {
                     continue;
                 }
                 last = Some(Instant::now());

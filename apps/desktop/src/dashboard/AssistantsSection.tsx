@@ -9,7 +9,7 @@ import { Row, Section } from "./SettingsDialog";
 const DOCS = "https://abhijitdalal26.github.io/cliptrail/docs/ai-assistants.html";
 
 /** Settings → AI assistants: one switch connects every AI app found here; "Choose apps" for per-app control. */
-export function AssistantsSection() {
+export function AssistantsSection({ live, errorLive, onLive }: { live: boolean; errorLive?: string | null; onLive: (on: boolean) => void }) {
   const [clients, setClients] = useState<AiClient[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,6 +64,10 @@ export function AssistantsSection() {
 
   return (
     <Section title="AI assistants">
+      <Row title="Read the live clipboard" error={errorLive}
+        desc="Allow connected assistants to request the current clipboard, even before it appears in history. Copies from unknown or excluded apps are withheld.">
+        <Switch label="Read the live clipboard" checked={live} onChange={onLive} />
+      </Row>
       <Row
         title="Let AI assistants search my history"
         desc={

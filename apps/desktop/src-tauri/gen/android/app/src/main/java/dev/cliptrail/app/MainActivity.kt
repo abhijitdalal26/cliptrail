@@ -85,7 +85,7 @@ class MainActivity : TauriActivity() {
     override fun onResume() {
         super.onResume()
         NativeCore.reconnect()
-        readOnFocus = true
+        readOnFocus = Prefs.captureOnOpen(this)
         if (Prefs.keepAlive(this) && !KeepAliveService.running) {
             Prefs.putState(this, "fgs.from_ui", KeepAliveService.start(this))
         }
@@ -93,8 +93,8 @@ class MainActivity : TauriActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        // Manual path: we are the focused app now, so we may read the clipboard once.
-        if (hasFocus && readOnFocus) {
+        // Check permission again in case it was revoked while focus was elsewhere.
+        if (hasFocus && readOnFocus && Prefs.captureOnOpen(this)) {
             readOnFocus = false
             CaptureEngine.manualRead(Signal.APP_FOREGROUND, CaptureEngine.readClipboard(this), focused = true, done = null)
         }

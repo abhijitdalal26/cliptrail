@@ -1,5 +1,5 @@
 import { memo, useRef, useState } from "react";
-import { Check, ChevronRight, Copy, Star } from "lucide-react";
+import { Check, ChevronRight, Copy, ListPlus, ListChecks, Star } from "lucide-react";
 import { assetUrl } from "../lib/api";
 import { cx } from "../lib/cx";
 import { parseColor, splitPath, untilLabel } from "../lib/format";
@@ -12,12 +12,17 @@ import { CLIP_DRAG_TYPE, useCollections } from "../lib/collections";
 import { FileMedia } from "../components/FilePreview";
 import { mediaKind } from "../lib/media";
 import { isAndroid } from "../lib/platform";
+import { favoriteName } from "../lib/preview";
+import { canQueue } from "../lib/queue";
+import { MatchExcerpt } from "../components/MatchExcerpt";
 
 interface Props {
   clip: ClipSummary;
   selected: boolean;
+  queued?: boolean;
+  onToggleQueue?: (clip: ClipSummary) => void;
   onSelect: (id: string) => void;
-  onCopy: (id: string) => void;
+  onCopy: (id: string) => Promise<boolean>;
   onTogglePin: (clip: ClipSummary) => void;
   /** Trash: no copy / favorite controls. */
   readOnly?: boolean;
@@ -25,16 +30,17 @@ interface Props {
   mobile?: boolean;
 }
 
-export const ClipCard = memo(function ClipCard({ clip, selected, onSelect, onCopy, onTogglePin, readOnly, mobile }: Props) {
+export const ClipCard = memo(function ClipCard({ clip, selected, queued, onToggleQueue, onSelect, onCopy, onTogglePin, readOnly, mobile }: Props) {
   if (mobile && !readOnly) return <MobileCard clip={clip} onSelect={onSelect} onCopy={onCopy} />;
   return (
     <div
       role="option"
+      id={`timeline-${clip.id}`}
       aria-selected={selected}
       onMouseDown={() => onSelect(clip.id)}
       onDoubleClick={() => !readOnly && onCopy(clip.id)}
       // Drag onto a collection in the sidebar to save it there.
-      draggable={!readOnly}
+      draggable={!readOnly && !clip.masked}
       onDragStart={(e) => {
         e.dataTransfer.setData(CLIP_DRAG_TYPE, clip.id);
         e.dataTransfer.effectAllowed = "move";
@@ -47,23 +53,33 @@ export const ClipCard = memo(function ClipCard({ clip, selected, onSelect, onCop
       )}
     >
       <Leading clip={clip} />
-      <div className={cx("min-w-0 flex-1", !readOnly && "pr-16")}>
+      <div className={cx("min-w-0 flex-1", !readOnly && "pr-24")}>
         {/* Only the content here; app, time, device and counts are in the clip panel. */}
+        {favoriteName(clip) && clip.match?.field !== "alias" && (
+          <div className="truncate text-xs font-semibold text-accent-text">{favoriteName(clip)}</div>
+        )}
         <Body clip={clip} />
+        <MatchExcerpt clip={clip} />
       </div>
       {!readOnly && (
         <div className="absolute top-2 right-2 flex items-center gap-0.5">
+          {onToggleQueue && canQueue(clip) && (
+            <RowButton label={queued ? "Remove from paste queue" : "Add to paste queue"}
+              pressed={queued} onClick={() => onToggleQueue(clip)}>
+              {queued ? <ListChecks size={15} className="text-accent-text" /> : <ListPlus size={15} />}
+            </RowButton>
+          )}
           <RowButton label="Copy" onClick={() => onCopy(clip.id)}>
             <Copy size={15} strokeWidth={2} />
           </RowButton>
-          <RowButton
+          {(!clip.masked || clip.pinned) && <RowButton
             label={clip.pinned ? "Remove from favorites" : "Add to favorites"}
             pressed={clip.pinned}
             onClick={() => onTogglePin(clip)}
             className={clip.pinned ? "text-[#f5b301] hover:text-[#f5b301]" : undefined}
           >
             <Star size={15} strokeWidth={2} className={cx(clip.pinned && "fill-current")} />
-          </RowButton>
+          </RowButton>}
         </div>
       )}
     </div>
@@ -79,7 +95,7 @@ function MobileCard({
 }: {
   clip: ClipSummary;
   onSelect: (id: string) => void;
-  onCopy: (id: string) => void;
+  onCopy: (id: string) => Promise<boolean>;
 }) {
   const [copied, setCopied] = useState(false);
   const press = useRef<{ timer: number; x: number; y: number; long: boolean } | null>(null);
@@ -89,9 +105,9 @@ function MobileCard({
     if (press.current) window.clearTimeout(press.current.timer);
   };
   // Click (not pointerdown) so a scroll that starts on a row never copies it.
-  const tap = () => {
+  const tap = async () => {
     if (press.current?.long) return;
-    onCopy(clip.id);
+    if (!await onCopy(clip.id)) return;
     setCopied(true);
     window.clearTimeout(flash.current);
     flash.current = window.setTimeout(() => setCopied(false), 900);
@@ -126,7 +142,11 @@ function MobileCard({
     >
       <Leading clip={clip} />
       <div className="min-w-0 flex-1 self-center">
+        {favoriteName(clip) && clip.match?.field !== "alias" && (
+          <div className="truncate text-xs font-semibold text-accent-text">{favoriteName(clip)}</div>
+        )}
         <Body clip={clip} />
+        <MatchExcerpt clip={clip} />
       </div>
       {copied ? (
         <span className="grid w-10 shrink-0 place-items-center text-accent-text" aria-live="polite">
@@ -167,6 +187,7 @@ function RowButton({
       aria-label={label}
       aria-pressed={pressed}
       title={label}
+      onDoubleClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.stopPropagation();

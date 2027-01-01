@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { api, errorMessage, onClipsChanged } from "./api";
 import { toast } from "./toast";
+import { windowVisibility } from "./windowVisibility";
 import type { ClipSummary, Collection } from "./types";
 
 /** Accent colors a collection can have. Keys are stored; hexes only drawn. */
@@ -36,7 +37,8 @@ export function collectionHex(color: string | null | undefined): string | null {
 
 let current: Collection[] | null = null;
 const listeners = new Set<() => void>();
-let started = false;
+let generation = 0;
+let stop: (() => void) | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 function emit() {
@@ -45,9 +47,13 @@ function emit() {
 
 /** Reload the list now (after an edit made here). */
 export function refreshCollections(): Promise<void> {
+  if (!windowVisibility.snapshot() || !listeners.size) return Promise.resolve();
+  const request = ++generation;
+  clearTimeout(timer);
   return api
     .listCollections()
     .then((list) => {
+      if (request !== generation) return;
       current = list;
       emit();
     })
@@ -56,16 +62,29 @@ export function refreshCollections(): Promise<void> {
 
 function subscribe(cb: () => void) {
   listeners.add(cb);
-  if (!started) {
-    started = true;
+  if (!stop) {
     void refreshCollections();
-    onClipsChanged(() => {
+    const visibility = windowVisibility.subscribe(() => {
+      generation++;
+      clearTimeout(timer);
+      if (windowVisibility.snapshot()) void refreshCollections();
+    });
+    const changes = onClipsChanged(() => {
+      if (!windowVisibility.snapshot()) return;
       clearTimeout(timer);
       timer = setTimeout(() => void refreshCollections(), 150);
     });
+    stop = () => {
+      generation++;
+      clearTimeout(timer);
+      visibility();
+      changes();
+      stop = undefined;
+    };
   }
   return () => {
     listeners.delete(cb);
+    if (!listeners.size) stop?.();
   };
 }
 
@@ -92,6 +111,7 @@ export function moveCollection(list: readonly Collection[], id: string, to: numb
 
 /** Save a new order, showing it right away. */
 export function reorderCollections(next: Collection[]): Promise<void> {
+  generation++;
   current = next;
   emit();
   return api.reorderCollections(next.map((c) => c.id)).finally(() => void refreshCollections());
@@ -102,13 +122,13 @@ export const CLIP_DRAG_TYPE = "application/x-cliptrail-clip";
 
 /** Put a clip in a collection (null: take it out), with an Undo toast. */
 export function moveClip(
-  clip: Pick<ClipSummary, "id" | "collection_id">,
+  clip: Pick<ClipSummary, "id" | "collection_id"> & Partial<Pick<ClipSummary, "masked">>,
   to: Collection | null,
   collections: Collection[],
   onChanged?: () => void,
 ) {
   const from = clip.collection_id ?? null;
-  if ((to?.id ?? null) === from) return;
+  if ((to?.id ?? null) === from || (clip.masked && to)) return;
   const before = collections.find((c) => c.id === from) ?? null;
   api
     .setClipCollection(clip.id, to?.id ?? null)
@@ -117,7 +137,7 @@ export function moveClip(
       void refreshCollections();
       toast({
         message: to ? `Saved to “${to.name}”` : `Removed from “${before?.name ?? "collection"}”`,
-        action: {
+        action: clip.masked ? undefined : {
           label: "Undo",
           run: () =>
             void api

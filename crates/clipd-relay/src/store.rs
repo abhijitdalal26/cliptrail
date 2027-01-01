@@ -16,7 +16,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub type Millis = i64;
 
-const MIGRATIONS: &[&str] = &[SCHEMA_V1];
+const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2];
+
+const SCHEMA_V2: &str = "CREATE INDEX blobs_oldest ON blobs(space_id, created_at, blob_id);";
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE spaces (
@@ -330,9 +332,8 @@ impl Store {
 
     // ---- the log -------------------------------------------------------------
 
-    /// Append envelopes (idempotent by event id), compact superseded ones
-    /// per tag, then evict the oldest data while the space is over
-    /// `max_bytes`.
+    /// An opaque relay cannot compare logical clocks. Keep competing versions
+    /// until retention or quota eviction, deduplicating only exact event IDs.
     pub fn push(
         &self,
         space: &str,
@@ -347,6 +348,7 @@ impl Store {
                 r.get(0)
             })?;
         let mut out = PushOutcome::default();
+        let mut batch_upper_bound = 0;
         for item in items {
             let env = item.env;
             let size = envelope_size(&env);
@@ -368,6 +370,14 @@ impl Store {
                 out.accepted.push(env.event_id);
                 continue;
             }
+            if size > max_bytes - batch_upper_bound {
+                out.rejected.push(Rejected {
+                    event_id: env.event_id,
+                    reason: "batch exceeds space quota".into(),
+                });
+                continue;
+            }
+            batch_upper_bound += size;
             head += 1;
             tx.execute(
                 "INSERT INTO envelopes (space_id, seq, event_id, device_id, ts, nonce, ct, tag, \
@@ -388,9 +398,6 @@ impl Store {
                     now
                 ],
             )?;
-            if let (Some(tag), Some(kind)) = (&item.tag, &item.kind) {
-                compact(&tx, space, tag, kind, head)?;
-            }
             out.accepted.push(env.event_id.clone());
             out.fresh.push(SeqEnvelope { seq: head, env });
         }
@@ -400,14 +407,6 @@ impl Store {
         )?;
         let first_new = out.fresh.first().map_or(i64::MAX, |e| e.seq);
         evict(&tx, space, max_bytes, first_new, None)?;
-        // Evicted rows can't be streamed any more.
-        let kept: Vec<i64> = {
-            let mut stmt =
-                tx.prepare("SELECT seq FROM envelopes WHERE space_id = ?1 AND seq >= ?2")?;
-            stmt.query_map(params![space, first_new], |r| r.get(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        out.fresh.retain(|e| kept.contains(&e.seq));
         tx.commit()?;
         out.head_seq = head;
         Ok(out)
@@ -432,7 +431,7 @@ impl Store {
                 },
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(clipd_sync::envelope::bounded_page(rows)?)
     }
 
     pub fn head_seq(&self, space: &str) -> Result<i64> {
@@ -456,6 +455,9 @@ impl Store {
         now: Millis,
         max_bytes: i64,
     ) -> Result<()> {
+        if data.len() as i64 > max_bytes {
+            bail!("blob exceeds space quota");
+        }
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         tx.execute(
@@ -509,55 +511,20 @@ impl Store {
     }
 }
 
-/// Keep only the newest state per clip (same rules as the hub log): latest
-/// add, latest pin change, latest config, and every tombstone (removing the
-/// adds and pin changes before it).
-fn compact(
-    tx: &rusqlite::Transaction<'_>,
-    space: &str,
-    tag: &str,
-    kind: &str,
-    seq: i64,
-) -> Result<()> {
-    let superseded = match kind {
-        "ClipAdded" => "('ClipAdded')",
-        "ClipUpdated" => "('ClipUpdated')",
-        "SpaceConfig" => "('SpaceConfig')",
-        "ClipDeleted" => "('ClipAdded', 'ClipUpdated')",
-        _ => return Ok(()),
-    };
-    let blobs: Vec<String> = {
-        let mut stmt = tx.prepare(&format!(
-            "SELECT blob_id FROM envelopes WHERE space_id = ?1 AND tag = ?2 AND seq < ?3 \
-             AND kind IN {superseded} AND blob_id IS NOT NULL"
-        ))?;
-        stmt.query_map(params![space, tag, seq], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    tx.execute(
-        &format!(
-            "DELETE FROM envelopes WHERE space_id = ?1 AND tag = ?2 AND seq < ?3 \
-             AND kind IN {superseded}"
-        ),
-        params![space, tag, seq],
-    )?;
-    for b in blobs {
-        drop_blob_if_unreferenced(tx, space, &b)?;
-    }
-    Ok(())
-}
-
 fn drop_blob_if_unreferenced(
     tx: &rusqlite::Transaction<'_>,
     space: &str,
     blob: &str,
-) -> Result<()> {
-    tx.execute(
-        "DELETE FROM blobs WHERE space_id = ?1 AND blob_id = ?2 AND NOT EXISTS (\
-             SELECT 1 FROM envelopes WHERE space_id = ?1 AND blob_id = ?2)",
-        params![space, blob],
-    )?;
-    Ok(())
+) -> Result<i64> {
+    Ok(tx
+        .query_row(
+            "DELETE FROM blobs WHERE space_id = ?1 AND blob_id = ?2 AND NOT EXISTS (\
+             SELECT 1 FROM envelopes WHERE space_id = ?1 AND blob_id = ?2) RETURNING size",
+            params![space, blob],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
 }
 
 fn usage(conn: &Connection, space: &str) -> Result<Usage> {
@@ -587,36 +554,46 @@ fn evict(
     keep_from: i64,
     keep_blob: Option<&str>,
 ) -> Result<()> {
-    while usage(tx, space)?.bytes > max_bytes {
-        let env: Option<(i64, i64, Option<String>)> = tx
+    // Keep a transaction-local total instead of rescanning both tables
+    // once for every evicted row. Shared blobs count only on last removal.
+    let mut bytes = usage(tx, space)?.bytes;
+    while bytes > max_bytes {
+        let env: Option<(i64, i64, Option<String>, i64)> = tx
             .query_row(
-                "SELECT seq, received_at, blob_id FROM envelopes \
+                "SELECT seq, received_at, blob_id, size FROM envelopes \
                  WHERE space_id = ?1 AND seq < ?2 ORDER BY seq LIMIT 1",
                 params![space, keep_from],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let blob: Option<(String, i64, i64)> = tx
+            .query_row(
+                "SELECT blob_id, created_at, size FROM blobs \
+                 WHERE space_id = ?1 AND blob_id IS NOT ?2 ORDER BY created_at LIMIT 1",
+                params![space, keep_blob],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let blob: Option<(String, i64)> = tx
-            .query_row(
-                "SELECT blob_id, created_at FROM blobs \
-                 WHERE space_id = ?1 AND blob_id IS NOT ?2 ORDER BY created_at LIMIT 1",
-                params![space, keep_blob],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
         match (env, blob) {
-            (Some(e), Some(b)) if b.1 < e.1 => delete_blob(tx, space, &b.0)?,
-            (Some((seq, _, blob_id)), _) => {
+            (Some(e), Some(b)) if b.1 < e.1 => {
+                delete_blob(tx, space, &b.0)?;
+                bytes -= b.2;
+            }
+            (Some((seq, _, blob_id, size)), _) => {
                 tx.execute(
                     "DELETE FROM envelopes WHERE space_id = ?1 AND seq = ?2",
                     params![space, seq],
                 )?;
+                bytes -= size;
                 if let Some(b) = blob_id {
-                    drop_blob_if_unreferenced(tx, space, &b)?;
+                    bytes -= drop_blob_if_unreferenced(tx, space, &b)?;
                 }
             }
-            (None, Some(b)) => delete_blob(tx, space, &b.0)?,
-            (None, None) => break,
+            (None, Some(b)) => {
+                delete_blob(tx, space, &b.0)?;
+                bytes -= b.2;
+            }
+            (None, None) => bail!("protected data exceeds space quota"),
         }
     }
     Ok(())
@@ -691,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn push_is_idempotent_and_compacts_like_the_hub() {
+    fn push_is_idempotent_and_preserves_opaque_competing_revisions() {
         let s = Store::open_in_memory().unwrap();
         s.register("S", "D", "P", "E", 0).unwrap();
         let o = s
@@ -710,7 +687,7 @@ mod tests {
         assert_eq!(o.accepted.len(), 4);
         assert_eq!(o.head_seq, 4);
         s.put_blob("S", "b1", b"sealed", 1, BIG).unwrap();
-        assert_eq!(ids(&s), ["U1", "A2", "B1"]);
+        assert_eq!(ids(&s), ["A1", "U1", "A2", "B1"]);
         // Duplicate: accepted, nothing new.
         let o = s
             .push(
@@ -721,7 +698,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!((o.accepted.len(), o.fresh.len(), o.head_seq), (1, 0, 4));
-        // A tombstone removes add + pin and the image.
+        // A delayed tombstone might predate a re-copy, even on the same device.
         s.push(
             "S",
             vec![item("D1", Some("h1"), Some("ClipDeleted"), None, 10)],
@@ -729,9 +706,9 @@ mod tests {
             BIG,
         )
         .unwrap();
-        assert_eq!(ids(&s), ["B1", "D1"]);
-        assert!(s.get_blob("S", "b1").unwrap().is_none(), "image wiped");
-        // Configs keep the newest only; untagged events are never compacted.
+        assert_eq!(ids(&s), ["A1", "U1", "A2", "B1", "D1"]);
+        assert!(s.get_blob("S", "b1").unwrap().is_some());
+        // Configuration clocks are also encrypted.
         s.push(
             "S",
             vec![
@@ -744,8 +721,26 @@ mod tests {
             BIG,
         )
         .unwrap();
-        assert_eq!(ids(&s), ["B1", "D1", "C2", "X1", "X2"]);
+        assert_eq!(
+            ids(&s),
+            ["A1", "U1", "A2", "B1", "D1", "C1", "C2", "X1", "X2"]
+        );
         assert_eq!(s.events_since("S", 6, 10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_batch_cannot_overrun_a_small_space() {
+        let store = Store::open_in_memory().unwrap();
+        store.register("S", "D", "P", "E", 0).unwrap();
+        let a = item("A", None, None, None, 100);
+        let max = envelope_size(&a.env);
+        let b = item("B", None, None, None, 100);
+        let outcome = store.push("S", vec![a.clone(), a, b], 1, max).unwrap();
+        assert!(store.usage("S").unwrap().bytes <= max);
+        assert_eq!(outcome.accepted, ["A", "A"]);
+        assert_eq!(outcome.rejected.len(), 1);
+        assert_eq!(outcome.rejected[0].event_id, "B");
+        assert_eq!(ids(&store), ["A"]);
     }
 
     #[test]

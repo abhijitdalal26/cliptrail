@@ -44,7 +44,7 @@ export function Welcome() {
     if (closing || !view) return;
     setClosing(true);
     try {
-      setView(await api.updateSettings({ ...view.settings, welcome_seen: true }));
+      setView(await api.updateSettings({ welcome_seen: true }));
     } catch (e) {
       setError(errorMessage(e));
       setClosing(false);
@@ -62,7 +62,7 @@ export function Welcome() {
 
   const setTray = (on: boolean) =>
     void api
-      .updateSettings({ ...s, show_tray_icon: on })
+      .updateSettings({ show_tray_icon: on })
       .then((v) => {
         setView(v);
         setError(null);

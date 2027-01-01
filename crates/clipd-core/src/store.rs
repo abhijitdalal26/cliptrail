@@ -56,7 +56,52 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE journal_progress (id INTEGER PRIMARY KEY CHECK(id=1), cursor INTEGER NOT NULL);",
     SCHEMA_V6,
     SCHEMA_V7,
+    SCHEMA_V8,
+    SCHEMA_V9,
+    SCHEMA_V10,
 ];
+
+const SCHEMA_V10: &str = r#"
+ALTER TABLE collections ADD COLUMN device_only INTEGER NOT NULL DEFAULT 0;
+CREATE TRIGGER private_collection_journal AFTER INSERT ON clip_journal
+WHEN new.op='collection' AND EXISTS(SELECT 1 FROM collections WHERE id=new.clip_id AND device_only=1) BEGIN
+    DELETE FROM clip_journal WHERE seq=new.seq;
+END;
+"#;
+
+// Local restrictions are sticky across unpin, delete, restore, duplicate
+// capture and settings changes. Hold only the hash in the encrypted DB.
+const SCHEMA_V9: &str = r#"
+CREATE TABLE device_only (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    content_hash BLOB NOT NULL UNIQUE
+);
+CREATE INDEX clip_journal_hash ON clip_journal(content_hash);
+CREATE TRIGGER private_history AFTER INSERT ON device_only BEGIN
+    DELETE FROM clip_journal WHERE content_hash=new.content_hash;
+END;
+CREATE TRIGGER private_journal AFTER INSERT ON clip_journal
+WHEN EXISTS(SELECT 1 FROM device_only WHERE content_hash = new.content_hash) BEGIN
+    DELETE FROM clip_journal WHERE seq = new.seq;
+END;
+"#;
+
+// Separate from clips, Trash and the replication journal. A remote unpin
+// invalidates the local name just like a local unpin.
+const SCHEMA_V8: &str = r#"
+CREATE TABLE favorite_aliases (
+    clip_pk INTEGER PRIMARY KEY REFERENCES clips(pk) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    normalized TEXT NOT NULL UNIQUE
+);
+CREATE TRIGGER forget_alias AFTER UPDATE OF pinned, masked ON clips
+WHEN new.pinned = 0 OR new.masked = 1 BEGIN
+    DELETE FROM favorite_aliases WHERE clip_pk = new.pk;
+END;
+"#;
+
+pub(crate) const LOCAL_ALIAS: &str = "CASE WHEN c.pinned=1 AND c.masked=0 THEN
+    (SELECT name FROM favorite_aliases WHERE clip_pk=c.pk) END";
 
 const SCHEMA_V7: &str = r#"
 CREATE INDEX clips_timeline ON clips(last_seen_at DESC, id DESC);
@@ -397,9 +442,9 @@ impl Store {
     fn list_on(conn: &Connection, q: &ListQuery) -> Result<Vec<ClipSummary>> {
         let search = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let select = if search.is_some() {
-            "c.pk"
+            "c.pk".to_owned()
         } else {
-            SUMMARY_COLS
+            format!("{SUMMARY_COLS}, {LOCAL_ALIAS}")
         };
         let mut sql = format!("SELECT {select} FROM visible_clips c WHERE 1 = 1");
         let mut args: Vec<Value> = Vec::new();
@@ -450,7 +495,7 @@ impl Store {
             // A shared literal check also rejects hits in JSON punctuation and
             // handles short strings, for which there is no trigram.
             if search.chars().count() >= 3 && !search.contains('\0') {
-                sql.push_str(" AND c.pk IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)");
+                sql.push_str(" AND c.pk IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ? UNION ALL SELECT clip_pk FROM favorite_aliases WHERE ct_contains(?,name))");
                 let json = serde_json::to_string(search)?;
                 let escaped = &json[1..json.len() - 1];
                 let mut phrase = fts_phrase(search);
@@ -459,13 +504,16 @@ impl Store {
                     phrase.push_str(&fts_phrase(escaped));
                 }
                 args.push(Value::Text(phrase));
+                args.push(Value::Text(search.to_owned()));
             }
             sql.push_str(
-                " AND (ct_contains(?, c.text) OR ct_contains(?, c.source_app)
+                " AND ((c.pinned=1 AND EXISTS (SELECT 1 FROM favorite_aliases
+                    WHERE clip_pk = c.pk AND ct_contains(?,name)))
+                    OR ct_contains(?, c.text) OR ct_contains(?, c.source_app)
                 OR (c.files <> '[]' AND EXISTS (SELECT 1 FROM clip_paths paths
                     WHERE paths.clip_pk = c.pk AND ct_contains(?, paths.path))))",
             );
-            args.extend((0..3).map(|_| Value::Text(search.to_owned())));
+            args.extend((0..4).map(|_| Value::Text(search.to_owned())));
         }
         // Timeline order even for searches: results line up with the history
         // the user scrolls, and keyset pagination via `before` stays valid.
@@ -478,8 +526,7 @@ impl Store {
         if search.is_some() {
             sql = format!(
                 "WITH hits AS MATERIALIZED ({sql})
-                SELECT {SUMMARY_COLS}, c.text FROM hits JOIN clips c ON hits.pk = c.pk
-                ORDER BY c.last_seen_at DESC, c.id DESC"
+                SELECT {SUMMARY_COLS}, {LOCAL_ALIAS}, c.text FROM hits CROSS JOIN clips c ON hits.pk = c.pk"
             );
         }
         let mut stmt = conn.prepare(&sql)?;
@@ -487,11 +534,14 @@ impl Store {
         let matcher = search.map(literal).transpose()?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
-            let mut summary = summary_from_row(row)?;
+            let mut summary = local_summary(row)?;
             if let Some(re) = &matcher {
-                let body = row.get_ref(SUMMARY_COL_COUNT)?.as_str_or_null()?;
-                summary.match_context = body
-                    .and_then(|s| excerpt("text", s, re))
+                let body = row.get_ref(SUMMARY_COL_COUNT + 1)?.as_str_or_null()?;
+                summary.match_context = summary
+                    .alias
+                    .as_deref()
+                    .and_then(|s| excerpt("alias", s, re))
+                    .or_else(|| body.and_then(|s| excerpt("text", s, re)))
                     .or_else(|| {
                         summary
                             .source_app
@@ -502,21 +552,60 @@ impl Store {
             }
             out.push(summary);
         }
+        // Never put the full bodies in an SQLite sort buffer. Match the BINARY
+        // ordering of the keyset on the bounded page of summary rows.
+        if search.is_some() {
+            out.sort_unstable_by(|a, b| (b.last_seen_at, &b.id).cmp(&(a.last_seen_at, &a.id)));
+        }
         Ok(out)
+    }
+
+    /// Rename a favorite locally. The normalized value enforces uniqueness
+    /// even when two windows race to claim the same name.
+    pub fn set_alias(&self, id: &str, alias: Option<&str>) -> Result<()> {
+        let conn = self.conn();
+        let Some(name) = alias.map(str::trim).filter(|name| !name.is_empty()) else {
+            conn.execute(
+                "DELETE FROM favorite_aliases WHERE clip_pk=(SELECT pk FROM clips WHERE id=?1)",
+                [id],
+            )?;
+            return Ok(());
+        };
+        if name.chars().count() > 80 || name.chars().any(char::is_control) {
+            bail!("Use a single line with up to 80 characters");
+        }
+        let changed = conn
+            .execute(
+                "INSERT INTO favorite_aliases(clip_pk,name,normalized)
+          SELECT pk,?2,?3 FROM visible_clips WHERE id=?1 AND pinned=1 AND masked=0
+          ON CONFLICT(clip_pk) DO UPDATE SET name=excluded.name,normalized=excluded.normalized",
+                params![id, name, name.to_lowercase()],
+            )
+            .map_err(|e| {
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
+                    anyhow::anyhow!("Another favorite already has that name")
+                } else {
+                    e.into()
+                }
+            })?;
+        if changed == 0 {
+            bail!("Only non-sensitive favorites can be named");
+        }
+        Ok(())
     }
 
     pub fn get(&self, id: &str) -> Result<Option<Clip>> {
         let sql = format!(
-            "SELECT {SUMMARY_COLS}, c.text, c.html, c.image_path FROM visible_clips c WHERE c.id = ?1"
+            "SELECT {SUMMARY_COLS}, {LOCAL_ALIAS}, c.text, c.html, c.image_path FROM visible_clips c WHERE c.id = ?1"
         );
         Ok(self
             .conn()
             .query_row(&sql, [id], |r| {
                 Ok(Clip {
-                    summary: summary_from_row(r)?,
-                    text: r.get(SUMMARY_COL_COUNT)?,
-                    html: r.get(SUMMARY_COL_COUNT + 1)?,
-                    image_path: r.get(SUMMARY_COL_COUNT + 2)?,
+                    summary: local_summary(r)?,
+                    text: r.get(SUMMARY_COL_COUNT + 1)?,
+                    html: r.get(SUMMARY_COL_COUNT + 2)?,
+                    image_path: r.get(SUMMARY_COL_COUNT + 3)?,
                 })
             })
             .optional()?)
@@ -708,6 +797,12 @@ fn migrate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn local_summary(row: &Row<'_>) -> rusqlite::Result<ClipSummary> {
+    let mut summary = summary_from_row(row)?;
+    summary.alias = row.get(SUMMARY_COL_COUNT)?;
+    Ok(summary)
+}
+
 pub(crate) fn summary_from_row(r: &Row<'_>) -> rusqlite::Result<ClipSummary> {
     let masked: bool = r.get(16)?;
     let (preview, truncated) = if masked {
@@ -717,6 +812,7 @@ pub(crate) fn summary_from_row(r: &Row<'_>) -> rusqlite::Result<ClipSummary> {
     };
     let files: String = r.get(6)?;
     Ok(ClipSummary {
+        alias: None,
         match_context: None,
         id: r.get(0)?,
         kind: kind_from_db(&r.get::<_, String>(1)?),
@@ -1130,6 +1226,46 @@ mod tests {
     }
 
     #[test]
+    fn aliases_are_local_unique_and_follow_favorite_lifetime() {
+        let s = Store::open_in_memory().unwrap();
+        for id in ["one", "two"] {
+            s.upsert(text_clip(id, id, 1)).unwrap();
+            assert!(s.set_alias(id, Some("test")).is_err());
+            s.set_pinned(id, true).unwrap();
+        }
+        let head = s.journal_head().unwrap();
+        s.set_alias("one", Some(" Résumé ")).unwrap();
+        assert_eq!(search(&s, "ré"), ["one"]);
+        assert_eq!(search(&s, "RÉSUMÉ"), ["one"]);
+        assert!(s.set_alias("two", Some("résumé")).is_err());
+        assert!(s.set_alias("one", Some(&"x".repeat(81))).is_err());
+        s.set_alias("one", Some("welcome")).unwrap();
+        assert!(search(&s, "résumé").is_empty());
+        assert_eq!(s.journal_head().unwrap(), head);
+        let c = s.get("one").unwrap().unwrap();
+        assert_eq!(c.text.as_deref(), Some("one"));
+        assert_eq!(c.summary.alias.as_deref(), Some("welcome"));
+        assert!(
+            s.get_by_hash(b"hash:one")
+                .unwrap()
+                .unwrap()
+                .clip
+                .summary
+                .alias
+                .is_none()
+        );
+        s.set_pinned_synced(b"hash:one", false).unwrap();
+        assert!(search(&s, "welcome").is_empty());
+        s.set_alias("two", Some("welcome")).unwrap();
+        s.delete("two").unwrap();
+        assert!(search(&s, "welcome").is_empty());
+        let mut secret = text_clip("secret", "secret", 1);
+        secret.masked = true;
+        s.upsert(secret).unwrap();
+        assert!(s.set_alias("secret", Some("oops")).is_err());
+    }
+
+    #[test]
     fn search_excerpts_cover_unicode_paths_apps_and_long_text() {
         let store = Store::open_in_memory().unwrap();
         let mut c = text_clip(
@@ -1316,7 +1452,18 @@ mod tests {
         assert_eq!(st.get("legacy").unwrap().unwrap().summary.expires_at, None);
         st.set_pinned("legacy", false).unwrap();
         assert_eq!(st.get("legacy").unwrap().unwrap().summary.expires_at, None);
-        let now = crate::now_millis();
+        // The trigger uses SQLite's clock, which can have a different
+        // resolution from SystemTime on Windows.
+        let db_now = || {
+            st.conn()
+                .query_row(
+                    "SELECT CAST(unixepoch('subsec')*1000 AS INTEGER)",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        let now = db_now();
         st.set_collection("legacy", None).unwrap();
         let expires = st
             .get("legacy")
@@ -1325,7 +1472,7 @@ mod tests {
             .summary
             .expires_at
             .unwrap();
-        assert!((now + 3_599_999..=crate::now_millis() + 3_600_001).contains(&expires));
+        assert!((now + 3_600_000..=db_now() + 3_600_000).contains(&expires));
         assert_eq!(st.prune_expired_counted(expires).unwrap().0, 1);
     }
 

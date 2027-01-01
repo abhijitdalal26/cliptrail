@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   FileIcon,
+  FolderMinus,
   FolderOpen,
   Loader2,
   Mail,
@@ -20,7 +21,8 @@ import {
   Timer,
   Trash2,
 } from "lucide-react";
-import { api, assetUrl, errorMessage } from "../lib/api";
+import { ImageSearch } from "./ImageSearch";
+import { api, assetUrl, errorMessage, isTauri } from "../lib/api";
 import { appName } from "../lib/apps";
 import { cx } from "../lib/cx";
 import { fullDate, isLightColor, parseColor, parseUrl, plural, relative, splitPath, untilLabel } from "../lib/format";
@@ -37,10 +39,12 @@ import { mediaKind } from "../lib/media";
 import { toast as showToast } from "../lib/toast";
 import { CollectionIcon, CollectionMenu } from "../components/Collections";
 import { useCollections } from "../lib/collections";
+import { copySelected, excerptFor, favoriteName, sensitiveAction } from "../lib/preview";
+import { MatchExcerpt } from "../components/MatchExcerpt";
 
 interface Props {
   summary: ClipSummary | null;
-  onCopy: (id: string, plain: boolean) => void;
+  onCopy: (id: string, plain: boolean) => Promise<boolean>;
   onTogglePin: (clip: ClipSummary) => void;
   onDelete: (clip: ClipSummary) => void;
   toast: (msg: string) => void;
@@ -94,8 +98,15 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
           </div>
           {!trash && (
             <div className="-mt-0.5 -mr-1.5 flex shrink-0 items-center">
-              <CollectionMenu clip={s} compact />
-              <button
+              {!s.masked && <CollectionMenu clip={s} compact />}
+              {s.masked && s.collection_id && (
+                <IconButton
+                  icon={FolderMinus}
+                  label="Remove from collection"
+                  onClick={() => void api.setClipCollection(s.id, null).catch((e) => toast(errorMessage(e)))}
+                />
+              )}
+              {(!s.masked || s.pinned) && <button
                 aria-label={s.pinned ? "Remove from favorites" : "Add to favorites"}
                 aria-pressed={s.pinned}
                 title={`${s.pinned ? "Remove from favorites" : "Add to favorites"} (${MOD}+P)`}
@@ -106,11 +117,15 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
                 )}
               >
                 <Star size={17} strokeWidth={2} className={cx(s.pinned && "fill-current")} />
-              </button>
-              <IconButton icon={Trash2} label="Move to Trash" shortcut="Del" tone="danger" onClick={() => onDelete(s)} />
+              </button>}
+              <IconButton icon={Trash2} label={isAndroid || s.masked ? "Delete permanently" : "Move to Trash"} shortcut="Del" tone="danger" onClick={() => onDelete(s)} />
             </div>
           )}
         </div>
+
+        {!trash && s.pinned && !s.masked && s.kind !== "sensitive" && (
+          <FavoriteName key={favoriteName(s)} clip={s} />
+        )}
 
         {!trash && !isAndroid && phones.length > 0 && !s.masked && (s.kind === "text" || s.kind === "link") && (
           <div className="flex flex-wrap gap-2 px-5 pt-3">
@@ -127,10 +142,18 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
 
         {/* The content; clicking it copies it (dragging still selects part of it) */}
         <div className="px-5 pt-3.5">
-          <CopyArea enabled={!trash && !s.masked && s.kind !== "sensitive"} onCopy={() => onCopy(s.id, false)}>
+          <MatchExcerpt clip={s} />
+          <CopyArea
+            enabled={!trash && !s.masked && s.kind !== "sensitive" && (!remote.enabled || (!remote.busy && mediaKind(s.files[remote.sel] ?? "") === "image"))}
+            onCopy={() => remote.enabled ? copySelected(s.files, remote.sel, remote.copyImage) : onCopy(s.id, false)}
+          >
             <Body summary={s} clip={clip} toast={toast} remote={remote} />
           </CopyArea>
         </div>
+
+        {!trash && isTauri && !isAndroid && /Windows/i.test(navigator.userAgent) && s.kind === "image" && !s.masked && (
+          <ImageSearch key={s.id} id={s.id} available={!!clip?.image_path} />
+        )}
 
         {/* Tabs */}
         <div className="mt-3 flex gap-5 border-b border-line px-5">
@@ -395,7 +418,7 @@ function MetaLine({ summary: s, trash }: { summary: ClipSummary; trash?: boolean
 }
 
 /** Wraps the clip content: a click copies it, with a brief "Copied" badge. */
-function CopyArea({ enabled, onCopy, children }: { enabled: boolean; onCopy: () => void; children: ReactNode }) {
+function CopyArea({ enabled, onCopy, children }: { enabled: boolean; onCopy: () => Promise<boolean>; children: ReactNode }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef(0);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -403,12 +426,12 @@ function CopyArea({ enabled, onCopy, children }: { enabled: boolean; onCopy: () 
   return (
     <div
       title="Click to copy"
-      onClick={(e) => {
+      onClick={async (e) => {
         // Buttons inside the content (colour values, show in folder) do their own thing,
         // and a click that ends a text selection keeps the selection instead.
         if ((e.target as HTMLElement).closest("button, a, input, select, textarea")) return;
         if (window.getSelection()?.toString()) return;
-        onCopy();
+        if (!await onCopy()) return;
         setCopied(true);
         window.clearTimeout(timer.current);
         timer.current = window.setTimeout(() => setCopied(false), 1100);
@@ -480,6 +503,35 @@ function Body({
   toast: (m: string) => void;
   remote: RemoteFilesApi;
 }) {
+  const matchingLine = excerptFor(s)?.line;
+  const loadedText = clip?.text;
+  const textRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!textRef.current || !loadedText || !matchingLine) return;
+    // Use a Range for wrapped text and code. This keeps highlighting and the
+    // copied body unchanged and resolves the actual offset after wrapping.
+    const root = textRef.current.querySelector("pre:not([aria-hidden])") ?? textRef.current;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let remaining = matchingLine - 1;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement?.closest('[aria-hidden="true"]')) continue;
+      const value = node.nodeValue ?? "";
+      let pos = 0;
+      while (remaining && pos < value.length) {
+        const next = value.indexOf("\n", pos);
+        if (next < 0) break;
+        pos = next + 1;
+        remaining--;
+      }
+      if (remaining || pos >= value.length) continue;
+      const range = new Range();
+      range.setStart(node, pos);
+      range.setEnd(node, pos + 1);
+      const box = node.parentElement?.closest<HTMLElement>(".scroll-y");
+      if (box) box.scrollTop += range.getBoundingClientRect().top - box.getBoundingClientRect().top - 12;
+      break;
+    }
+  }, [matchingLine, s.id, loadedText]);
   switch (s.kind) {
     case "image":
       return (
@@ -493,7 +545,7 @@ function Body({
         </div>
       );
     case "code":
-      return clip ? <CodeBlock code={clip.text ?? s.preview} lang={s.subkind} /> : <Loading />;
+      return clip ? <div ref={textRef}><CodeBlock code={clip.text ?? s.preview} lang={s.subkind} /></div> : <Loading />;
     case "link":
       return <LinkView url={clip?.text ?? s.preview} />;
     case "color":
@@ -514,7 +566,7 @@ function Body({
       return <ContactView value={clip?.text ?? s.preview} sub={s.subkind} />;
     default:
       return clip ? (
-        <div className="scroll-y max-h-[38vh] rounded-xl border border-line bg-panel-2 px-4 py-3 text-[13.5px] leading-[1.65] break-words whitespace-pre-wrap text-fg">
+        <div ref={textRef} className="scroll-y max-h-[38vh] rounded-xl border border-line bg-panel-2 px-4 py-3 text-[13.5px] leading-[1.65] break-words whitespace-pre-wrap text-fg">
           {clip.text}
         </div>
       ) : (
@@ -685,7 +737,20 @@ function useRemoteFiles(s: ClipSummary | null, toast: (m: string) => void) {
         }),
       ),
     open: (i: number) => id && run(syncApi.openImported(id, i)),
-    copyImage: (i: number) => id && run(syncApi.copyFile(id, i), "Copied"),
+    copyImage: async (i: number) => {
+      if (!id || busy) return false;
+      setBusy(true);
+      try {
+        await syncApi.copyFile(id, i);
+        toast("Copied");
+        return true;
+      } catch (e) {
+        fail(e);
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
     saveImage: (i: number) => id && run(syncApi.saveFile(id, i), "Saved to Pictures › ClipTrail"),
   };
 }
@@ -947,9 +1012,10 @@ function SensitiveView({ clip, summary }: { clip: Clip | null; summary: ClipSumm
       <div className="flex items-start gap-2.5 rounded-xl bg-hover px-3.5 py-3 text-[12px] leading-[1.5] text-fg-2">
         <Timer size={14} className="mt-0.5 shrink-0 text-fg-3" />
         <span>
-          Detected as {subkindLabel("sensitive", summary.subkind)?.toLowerCase() ?? "sensitive"}. Masked, excluded from
-          search
-          {summary.expires_at ? `, and deleted automatically in ${untilLabel(summary.expires_at)}` : ""}.
+          Detected as {subkindLabel("sensitive", summary.subkind)?.toLowerCase() ?? "sensitive"}. Masked and excluded from search.
+          {sensitiveAction(summary) === "retained"
+            ? " Saved before the expiry policy changed. Expires one hour after removal from both favorites and collections."
+            : summary.expires_at && ` Unavailable in ${untilLabel(summary.expires_at)}. Cleanup runs in the background.`}
         </span>
       </div>
     </div>
@@ -979,5 +1045,59 @@ function CollectionRow({ id }: { id: string | null }) {
         {c.name}
       </span>
     </Row>
+  );
+}
+
+function FavoriteName({ clip }: { clip: ClipSummary }) {
+  const name = favoriteName(clip);
+  const [draft, setDraft] = useState(name ?? "");
+  const [editing, setEditing] = useState(false);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const cancel = () => {
+    setEditing(false);
+    setDraft(name ?? "");
+    setError("");
+  };
+  const save = async (value: string | null) => {
+    setSaving(true);
+    try {
+      await api.setAlias(clip.id, value);
+      setEditing(false);
+      setError("");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  if (!editing) {
+    return (
+      <button className="mx-5 mt-3 block max-w-[85%] truncate text-left text-[13px] font-medium text-accent-text"
+        onClick={() => setEditing(true)} aria-label={name ? `Rename favorite ${name}` : "Name this favorite"}>
+        {name ? `${name} · Rename` : "Name this favorite"}
+      </button>
+    );
+  }
+  return (
+    <form className="mx-5 mt-3 space-y-2 text-xs text-fg-2" onSubmit={(e) => {
+      e.preventDefault();
+      if (draft.trim() && !saving) void save(draft.trim());
+    }}>
+      <label>Favorite name on this device
+        <input autoFocus className="mt-1 block h-9 w-full rounded-md border border-line bg-panel px-2 text-sm"
+          value={draft} onChange={(e) => setDraft(e.target.value)} autoComplete="off" spellCheck={false}
+          onKeyDown={(e) => { if (e.key === "Escape" && !e.nativeEvent.isComposing) cancel(); }} />
+      </label>
+      <p>Search by name in the picker. Unpinning or deleting removes this local name.</p>
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" variant="primary" size="sm" disabled={saving || !draft.trim()}>Save</Button>
+        <Button type="button" size="sm" disabled={saving} onClick={cancel}>
+          Cancel
+        </Button>
+        {name && <Button variant="danger" type="button" size="sm" disabled={saving} onClick={() => void save(null)}>Remove name</Button>}
+      </div>
+    </form>
   );
 }

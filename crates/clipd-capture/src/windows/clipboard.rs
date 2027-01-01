@@ -60,6 +60,9 @@ unsafe fn global_bytes(handle: *mut c_void) -> Option<Vec<u8>> {
     }
     unsafe {
         let size = GlobalSize(handle);
+        if size > 128 * 1024 * 1024 {
+            return None;
+        }
         let ptr = GlobalLock(handle);
         if ptr.is_null() {
             return None;
@@ -146,9 +149,16 @@ fn read_html() -> Option<String> {
 fn read_image() -> Option<RawContent> {
     let f = formats();
     if let Some(png) = format_bytes(f.png) {
-        match image::load_from_memory_with_format(&png, image::ImageFormat::Png) {
+        let mut reader =
+            image::ImageReader::with_format(std::io::Cursor::new(&png), image::ImageFormat::Png);
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        limits.max_image_width = Some(16384);
+        limits.max_image_height = Some(16384);
+        reader.limits(limits);
+        match reader.decode() {
             Ok(img) => {
-                let rgba = img.to_rgba8();
+                let rgba = img.into_rgba8();
                 let (width, height) = rgba.dimensions();
                 tracing::debug!(format = "PNG", width, height, "clipboard image");
                 return Some(RawContent::Image {

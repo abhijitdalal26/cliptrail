@@ -348,7 +348,7 @@ impl RelayConn {
         if !resp.status().is_success() {
             bail!("relay image download failed: {}", error_message(resp).await);
         }
-        Ok(Some(resp.bytes().await.context("image download")?.to_vec()))
+        Ok(Some(crate::engine::image_body(resp).await?))
     }
 
     pub async fn revoke(&self, device_id: &str) -> Result<()> {
@@ -509,6 +509,10 @@ pub async fn relay_add(
     let b = base.clone();
     let (rsid, device_id, key, exists) = blocking(move || {
         let engine = open_engine_blocking(&dd, &ks)?;
+        anyhow::ensure!(
+            !crate::manual_space(&engine.space.space_id),
+            "Selected sends are LAN-only. Pair for history sync to use a relay."
+        );
         let key = device_key(&*ks)?;
         let exists = engine.db.relay(&b)?.is_some();
         Ok((
@@ -559,7 +563,7 @@ fn publish_config(engine: &Engine) -> Result<()> {
     match engine.role() {
         Role::Client => {
             let ev = engine.local_space_config()?;
-            client_enqueue(engine, &ev)
+            client_enqueue(engine, &ev).map(|_| ())
         }
         Role::Hub => engine.db.set("space_config_dirty", "1"),
     }
@@ -720,6 +724,7 @@ impl LinkHandle {
 
     /// Fetch one full image from whichever relay has it.
     pub async fn fetch_image(&self, blob_id: &str, hash: &[u8]) -> Result<bool> {
+        let _visible = self.shared.engine.downloads.interactive.lock().await;
         let rows = {
             let e = self.shared.engine.clone();
             blocking(move || e.db.relays()).await?
@@ -1047,9 +1052,17 @@ async fn session(sh: &Arc<LinkShared>, url: &str, stop: &mut watch::Receiver<boo
         let _ = blocking(move || e.db.set_relay_result(&u, now_millis(), None)).await;
     }
     tracing::info!(relay = %url, since, "connected to relay");
-    if sh.fetch_images {
-        let _ = fetch_due_blobs(sh, &conn).await;
-    }
+    let downloads = async {
+        loop {
+            if let Err(err) = fetch_due_blobs(sh, &conn).await {
+                break Err::<(), _>(err);
+            }
+            let _ =
+                tokio::time::timeout(Duration::from_secs(10), sh.engine.downloads.wake.notified())
+                    .await;
+        }
+    };
+    tokio::pin!(downloads);
     let (mut sink, mut stream) = ws.split();
     let mut global_stop = sh.stop.clone();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -1086,10 +1099,8 @@ async fn session(sh: &Arc<LinkShared>, url: &str, stop: &mut watch::Receiver<boo
                     bail!("relay stopped responding");
                 }
             }
+            result = &mut downloads, if sh.fetch_images => return result,
             _ = slow.tick() => {
-                if sh.fetch_images {
-                    fetch_due_blobs(sh, &conn).await?;
-                }
                 if is_hub(sh) {
                     upload_deferred_blobs(sh, &conn, h.limits.max_blob_bytes).await?;
                 }
@@ -1177,7 +1188,7 @@ fn outgoing(sh: &LinkShared, url: &str) -> Result<Vec<OutItem>> {
     let mut out = Vec::new();
     if is_hub(sh) {
         let push_seq = e.db.relay(url)?.map_or(0, |r| r.push_seq);
-        for s in e.db.envelopes_since(push_seq, PUSH_BATCH)? {
+        for s in e.shared_page(None, push_seq, PUSH_BATCH)? {
             // Don't send a relay its own events back.
             if e.db.seen_src(&s.env.event_id)?.as_deref() == Some(url) {
                 out.push(OutItem {
@@ -1205,7 +1216,7 @@ fn outgoing(sh: &LinkShared, url: &str) -> Result<Vec<OutItem>> {
             });
         }
     } else {
-        for row in e.db.outbox(PUSH_BATCH)? {
+        for row in e.shareable_outbox(PUSH_BATCH)? {
             let Meta { tag, kind, .. } = describe(e, &row.env);
             out.push(OutItem {
                 item: RelayPushItem {
@@ -1270,9 +1281,7 @@ async fn push_all(sh: &Arc<LinkShared>, conn: &RelayConn, max_blob: u64) -> Resu
         })
         .await?;
         tracing::debug!(relay = %conn.base, events = n, "pushed to relay");
-        if n < PUSH_BATCH as usize {
-            return Ok(());
-        }
+        // A short page can mean the byte budget was hit. Drain until empty.
     }
 }
 
@@ -1287,6 +1296,9 @@ async fn upload_blob(
 ) -> Result<()> {
     let (e, b, h) = (sh.engine.clone(), blob_id.to_owned(), hash.to_vec());
     let sealed = blocking(move || {
+        if e.pipeline.store().is_device_only(&h)? {
+            return Ok(None);
+        }
         if let Some(s) = e.seal_blob(&b, &h)? {
             return Ok(Some(s));
         }
@@ -1371,6 +1383,7 @@ async fn incoming(sh: &Arc<LinkShared>, conn: &RelayConn, envs: Vec<SeqEnvelope>
         let e = &s2.engine;
         let hub = is_hub(&s2);
         let _guard = lock(&s2.apply_lock);
+        let _transition = lock(&e.transition);
         let mut last = e.db.relay(&u)?.map_or(0, |r| r.pull_seq);
         let (mut metas, mut changed, mut blobs, mut published) =
             (Vec::new(), 0usize, Vec::new(), Vec::new());
@@ -1393,42 +1406,34 @@ async fn incoming(sh: &Arc<LinkShared>, conn: &RelayConn, envs: Vec<SeqEnvelope>
                     continue;
                 }
             };
-            let mut log_seq = s.seq;
-            if hub {
-                let hash = event.hash()?;
-                let (seq, new) = e.db.append_envelope(
-                    &s.env,
-                    &e.keys.hash_tag(&hash),
-                    event.kind_name(),
-                    now_millis(),
-                )?;
-                log_seq = seq;
-                if new {
-                    published.push(SeqEnvelope {
-                        seq,
-                        env: s.env.clone(),
-                    });
+            // Do not acknowledge a failed history write. The relay cursor
+            // remains behind it and the connection manager retries the page.
+            let (log_seq, applied) = if hub {
+                if !e.db.queue_incoming(&s.env)? {
+                    e.db.mark_seen(&[&id], &u, now_millis())?;
+                    e.db.set_relay_pull_seq(&u, last)?;
+                    continue;
                 }
+                let (seq, applied) = e.publish_incoming(&s.env, &event)?;
+                published.push(SeqEnvelope {
+                    seq,
+                    env: s.env.clone(),
+                });
+                (seq, applied)
+            } else {
+                (s.seq, e.apply_event(&event, &s.env.device_id)?)
+            };
+            if applied.changed {
+                changed += 1;
             }
-            match e.apply_event(&event, &s.env.device_id) {
-                Ok(applied) => {
-                    if applied.changed {
-                        changed += 1;
-                    }
-                    metas.push(SyncNotice::Event {
-                        seq: log_seq,
-                        kind: event.kind_name().to_owned(),
-                        device_id: s.env.device_id.clone(),
-                        event_id: id.clone(),
-                        applied: applied.changed,
-                    });
-                    blobs.extend(applied.blob);
-                }
-                Err(err) => {
-                    tracing::warn!(event = %id, "couldn't apply relay event: {err:#}");
-                    break;
-                }
-            }
+            metas.push(SyncNotice::Event {
+                seq: log_seq,
+                kind: event.kind_name().to_owned(),
+                device_id: s.env.device_id.clone(),
+                event_id: id.clone(),
+                applied: applied.changed,
+            });
+            blobs.extend(applied.blob);
             e.db.mark_seen(&[&id], &u, now_millis())?;
             e.db.set_relay_pull_seq(&u, last)?;
         }
@@ -1446,20 +1451,14 @@ async fn incoming(sh: &Arc<LinkShared>, conn: &RelayConn, envs: Vec<SeqEnvelope>
     if changed > 0 {
         let _ = sh.notices.send(SyncNotice::ClipsChanged { count: changed });
     }
-    if sh.fetch_images {
-        for (blob_id, hash) in blobs {
-            if let Err(e) = fetch_blob(sh, conn, &blob_id, &hash).await {
-                if e.is::<RelayDenied>() {
-                    return Err(e);
-                }
-                tracing::debug!(blob = %blob_id, "relay image fetch deferred: {e:#}");
-            }
-        }
+    if sh.fetch_images && !blobs.is_empty() {
+        sh.engine.downloads.wake.notify_one();
     }
     Ok(())
 }
 
 async fn fetch_due_blobs(sh: &Arc<LinkShared>, conn: &RelayConn) -> Result<()> {
+    let _background = sh.engine.downloads.background.lock().await;
     let e = sh.engine.clone();
     let due = blocking(move || e.db.due_pending_blobs(now_millis(), 4)).await?;
     for (blob_id, hash, attempts) in due {
@@ -1489,6 +1488,11 @@ async fn fetch_due_blobs(sh: &Arc<LinkShared>, conn: &RelayConn) -> Result<()> {
 /// GET one sealed image from the relay and attach it. Ok(false) when the
 /// relay doesn't have it (yet) or the clip is gone.
 async fn fetch_blob(sh: &LinkShared, conn: &RelayConn, blob_id: &str, hash: &[u8]) -> Result<bool> {
+    let _owner = sh.engine.downloads.claim(hash).await;
+    if sh.engine.already_attached(hash).await? {
+        sh.engine.db.remove_pending_blob(blob_id)?;
+        return Ok(true);
+    }
     let Some(body) = conn.get_blob(blob_id).await? else {
         return Ok(false);
     };

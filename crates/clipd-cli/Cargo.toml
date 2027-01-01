@@ -25,3 +25,4 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "io-
 image.workspace = true
 # Hidden passphrase prompt for `clipd lock` and for unlocking at start.
 rpassword = "7"
+zeroize = "1"

@@ -29,7 +29,7 @@ export function UpdateNotices() {
   const choose = async (on: boolean) => {
     setSaving(true);
     try {
-      setView(await api.updateSettings({ ...view.settings, auto_update_check: on }));
+      setView(await api.updateSettings({ auto_update_check: on }));
     } catch {
       /* stays visible; try again */
     } finally {

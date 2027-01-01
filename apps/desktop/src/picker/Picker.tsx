@@ -1,6 +1,6 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ClipboardCheck, CornerDownLeft, Layers, LayoutDashboard, Search, Star } from "lucide-react";
+import { ClipboardCheck, CornerDownLeft, Layers, LayoutDashboard, Search, SlidersHorizontal, Star } from "lucide-react";
 import { api, assetUrl, errorMessage, isTauri, listen, onClipsChanged } from "../lib/api";
 import { ACTION_META } from "../lib/actions";
 import { appName } from "../lib/apps";
@@ -9,10 +9,18 @@ import { parseColor, parseUrl, shortTime, splitPath } from "../lib/format";
 import { isMac, MOD, useDebounced, useEvent, useTick } from "../lib/hooks";
 import { KIND_META, subkindLabel } from "../lib/kinds";
 import { toast } from "../lib/toast";
-import type { ClipSummary, Kind, ListQuery, Transform } from "../lib/types";
+import type { ClipSummary, Kind, Transform } from "../lib/types";
+import { useCollections } from "../lib/collections";
+import { syncApi } from "../lib/sync";
+import { pasteQueueHead, useQueueHead } from "../lib/queueEvents";
+import { excerptFor, favoriteName } from "../lib/preview";
+import { canQueue } from "../lib/queue";
 import { useClips } from "../lib/useClips";
+import { useScrollAnchor } from "../lib/useScrollAnchor";
 import { Kbd, KindTile } from "../components/ui";
 import { Toasts } from "../components/Toasts";
+import { MatchExcerpt } from "../components/MatchExcerpt";
+import { createPasteSession, nearEnd, pasteTarget, pickerQuery, shouldHandleKey, type Scope } from "./intent";
 
 /** The action list opened with Ctrl+Enter / right arrow on the selected clip. */
 interface ActionMenuState {
@@ -39,6 +47,7 @@ const TABS: Tab[] = [
 ];
 
 const ROW_H = 46;
+const ALL: Scope = { collection: "", device: "" };
 
 /** A real pointer move, not the synthetic mousemove the webview fires when
  *  the window opens (or the list scrolls) under a cursor that stayed put;
@@ -47,14 +56,74 @@ function pointerMoved(e: React.MouseEvent): boolean {
   return e.movementX !== 0 || e.movementY !== 0;
 }
 
+type Mode = "center" | "flyout" | "hint";
+
 export function Picker() {
+  const [session, setSession] = useState({ mode: "center" as Mode, visible: !isTauri, number: 0 });
+  useEffect(() => {
+    if (!isTauri) return;
+    let changed = false;
+    const shown = listen<{ mode: Mode }>("picker-shown", ({ mode }) => {
+      changed = true;
+      setSession((s) => ({ mode, visible: true, number: s.number + 1 }));
+    });
+    const hidden = listen("picker-hidden", () => {
+      changed = true;
+      setSession((s) => ({ ...s, visible: false }));
+    });
+    const hint = listen("picker-copy-hint", () => {
+      changed = true;
+      setSession((s) => ({ mode: "hint", visible: true, number: s.number + 1 }));
+    });
+    // A cold launch with --picker can show the window before React mounts.
+    void import("@tauri-apps/api/window").then(({ getCurrentWindow }) =>
+      getCurrentWindow().isVisible().then((visible) => {
+        if (!changed && visible) setSession((s) => ({ ...s, visible }));
+      }),
+    ).catch(() => undefined);
+    return () => {
+      changed = true;
+      shown();
+      hidden();
+      hint();
+    };
+  }, []);
+  if (!session.visible) return null;
+  if (session.mode === "hint") return <CopyHint key={session.number} />;
+  return <PickerPanel key={session.number} mode={session.mode} />;
+}
+
+function CopyHint() {
+  useLayoutEffect(() => {
+    const timer = window.setTimeout(() => void api.hidePicker(), 1600);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return (
+    <div className="grid h-full place-content-center gap-3 bg-panel text-center" role="status">
+      <ClipboardCheck className="mx-auto text-success" />
+      Copied. Press {MOD}+V in the destination app.
+      <button autoFocus onClick={() => void api.hidePicker()} onKeyDown={(e) => e.key === "Escape" && void api.hidePicker()}>
+        Close
+      </button>
+    </div>
+  );
+}
+
+function PickerPanel({ mode }: { mode: Mode }) {
   useTick(60_000);
   const [search, setSearch] = useState("");
   const debounced = useDebounced(search.trim(), 90);
   const [tab, setTab] = useState(0);
-  const [sel, setSel] = useState(0);
-  const [mode, setMode] = useState<"center" | "flyout">("center");
-  const [openCount, setOpenCount] = useState(0);
+  const [scope, setScope] = useState(ALL);
+  const [filters, setFilters] = useState(false);
+  const [devices, setDevices] = useState<{ id: string; name: string }[]>([]);
+  const collections = useCollections();
+  const folder = collections.find((c) => c.id === scope.collection);
+  const device = devices.find((d) => d.id === scope.device);
+  const scoped = !!(scope.collection || scope.device);
+  const folderRef = useRef<HTMLSelectElement>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const session = useRef(createPasteSession());
   const [hint, setHint] = useState<string | null>(null);
   const [menuState, setMenu] = useState<ActionMenuState | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -62,15 +131,38 @@ export function Picker() {
   const tabsRef = useRef<HTMLDivElement>(null);
 
   const t = TABS[tab];
-  const query = useMemo<ListQuery>(
-    () => ({ kind: t.kind ?? null, pinned_only: !!t.pinned, search: debounced || null }),
-    [t, debounced],
-  );
+  const query = useMemo(() => pickerQuery(t, debounced, scope), [t, debounced, scope]);
   const clips = useClips(query, 60);
   const items = clips.items;
-  const selIndex = Math.min(sel, Math.max(0, items.length - 1));
-  const selected = items[selIndex] ?? null;
+  const waiting = search.trim() !== debounced || clips.loading;
+  const ready = !waiting && !clips.error;
+  const selIndex = items.findIndex((c) => c.id === selectedId);
+  const selected = pasteTarget(clips, search, debounced, selectedId);
   const menu = menuState && selected?.id === menuState.id ? menuState : null;
+
+  useEffect(() => {
+    if (!filters) return;
+    folderRef.current?.focus();
+    let active = true;
+    void syncApi.status().then(({ status }) => {
+      if (active) setDevices(status.devices.filter((d) => !d.revoked_at).map((d) => ({
+        id: d.id, name: d.is_self ? "This computer" : d.name,
+      })));
+    }).catch(() => {
+      if (active) toast({ message: "Couldn’t load devices", tone: "error" });
+    });
+    return () => { active = false; };
+  }, [filters]);
+
+  useLayoutEffect(() => {
+    const current = createPasteSession();
+    session.current = current;
+    return current.close;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (ready && selectedId == null && items.length) setSelectedId(items[0].id);
+  }, [ready, selectedId, items]);
 
   useEffect(() => {
     if (isTauri) {
@@ -82,70 +174,96 @@ export function Picker() {
     inputRef.current?.focus();
   }, []);
 
-  const onShown = useEvent((m: { mode: "center" | "flyout" }) => {
-    setMode(m.mode);
-    setSearch("");
-    setTab(0);
-    setSel(0);
-    setHint(null);
-    setMenu(null);
-    setOpenCount((n) => n + 1);
-    void clips.refresh();
-    requestAnimationFrame(() => inputRef.current?.focus());
-  });
-
-  const refresh = clips.refresh;
+  const refresh = useEvent(() => void clips.refresh());
   useEffect(() => {
-    const a = listen("picker-shown", onShown);
-    const b = onClipsChanged(() => void refresh());
+    const b = onClipsChanged(refresh);
     const focus = () => inputRef.current?.focus();
     window.addEventListener("focus", focus);
     return () => {
-      a();
       b();
       window.removeEventListener("focus", focus);
     };
-  }, [onShown, refresh]);
+  }, [refresh]);
 
   const v = useVirtualizer({
     count: items.length,
     getScrollElement: () => listRef.current,
     estimateSize: () => ROW_H,
+    getItemKey: (i) => items[i].id,
     overscan: 6,
   });
 
+  const visibleRows = v.getVirtualItems();
+  useScrollAnchor(v, items, (clip) => clip.id);
+  const lastVisible = visibleRows.at(-1)?.index ?? -1;
+  const loadMore = clips.loadMore;
+  const chooseScope = (next: Scope) => {
+    setScope(next);
+    setSelectedId(null);
+    setMenu(null);
+    v.scrollToOffset(0);
+  };
+  const toggleFilters = () => {
+    setMenu(null);
+    if (filters) inputRef.current?.focus();
+    setFilters(!filters);
+  };
+  useEffect(() => {
+    if (ready && nearEnd(items.length, lastVisible)) void loadMore();
+  }, [items.length, lastVisible, ready, loadMore]);
+
   const go = (i: number) => {
+    if (!ready || !items.length) return;
     setMenu(null);
     const n = Math.max(0, Math.min(items.length - 1, i));
-    setSel(n);
+    setSelectedId(items[n].id);
     v.scrollToIndex(n, { align: "auto" });
-    if (n >= items.length - 5) void clips.loadMore();
   };
 
   const switchTab = (i: number) => {
     const n = (i + TABS.length) % TABS.length;
     setTab(n);
-    setSel(0);
+    setSelectedId(null);
     setMenu(null);
     v.scrollToOffset(0);
     tabsRef.current?.children[n]?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
   };
 
   const paste = useEvent(async (c: ClipSummary | null, plain: boolean, transform?: Transform) => {
-    if (!c) return;
+    if (!c || !pasteTarget(clips, search, debounced, c.id)) return;
     setMenu(null);
     try {
-      await api.pasteClip(c.id, plain, transform);
-    } catch {
-      // Paste-back unavailable (e.g. Wayland, no previous window): fall back
-      // to copying and tell the user to paste themselves.
-      try {
-        await api.copyClip(c.id, plain, transform);
-        setHint(`${transform ? ACTION_META[transform].done : "Copied"} — press ${MOD}+V to paste`);
-        setTimeout(() => void api.hidePicker(), 1300);
-      } catch (e) {
-        toast({ message: errorMessage(e), tone: "error" });
-      }
+      await session.current.paste(
+        () => api.pasteClip(c.id, plain, transform),
+        () => setHint(`${transform ? ACTION_META[transform].done : "Copied"} — press ${MOD}+V to paste`),
+        () => void api.hidePicker(),
+      );
+    } catch (e) {
+      toast({ message: errorMessage(e), tone: "error" });
+    }
+  });
+
+  const head = useQueueHead();
+  const latestHead = useRef(head);
+  useLayoutEffect(() => {
+    latestHead.current = head;
+    return () => { latestHead.current = null; };
+  }, [head]);
+  const pasteNext = useEvent(async () => {
+    if (!head) return;
+    try {
+      await session.current.paste(
+        async () => {
+          const clip = await api.getClip(head.id);
+          if (!clip || !canQueue(clip)) throw new Error("Remove this unavailable item in the dashboard.");
+          if (head !== latestHead.current) throw new Error("Queue changed. Try again.");
+          return pasteQueueHead(head, () => api.pasteClip(head.id, true));
+        },
+        () => setHint(`Copied only. Press ${MOD}+V to paste. Queue unchanged.`),
+        () => void api.hidePicker(),
+      );
+    } catch (e) {
+      toast({ message: errorMessage(e), tone: "error" });
     }
   });
 
@@ -170,7 +288,13 @@ export function Picker() {
   });
 
   const onKey = (e: React.KeyboardEvent) => {
+    if (!shouldHandleKey(e.nativeEvent)) return;
     const mod = e.ctrlKey || e.metaKey;
+    if ((mod && e.key.toLowerCase() === "f") || (filters && e.key === "Escape")) {
+      e.preventDefault();
+      return toggleFilters();
+    }
+    if (e.target !== inputRef.current) return;
     if (menu) {
       const n = menu.actions.length;
       const move = (d: number) => setMenu({ ...menu, sel: (menu.sel + d + n) % n });
@@ -187,6 +311,10 @@ export function Picker() {
         e.preventDefault();
         return setMenu(null);
       }
+    }
+    if (mod && e.shiftKey && e.key === "Enter") {
+      e.preventDefault();
+      return void pasteNext();
     }
     const input = inputRef.current;
     const caretAtEnd = !!input && input.selectionStart === input.value.length && input.selectionEnd === input.value.length;
@@ -213,13 +341,18 @@ export function Picker() {
       switchTab(tab + (e.shiftKey ? -1 : 1));
     } else if (e.key === "Escape") {
       e.preventDefault();
-      if (search) setSearch("");
+      if (search) {
+        setSearch("");
+        setSelectedId(null);
+        v.scrollToOffset(0);
+      }
       else void api.hidePicker();
     } else if (mod && /^[1-9]$/.test(e.key)) {
       e.preventDefault();
-      void paste(items[Number(e.key) - 1] ?? null, e.shiftKey);
+      void paste(pasteTarget(clips, search, debounced, selectedId, Number(e.key)), e.shiftKey);
     } else if (mod && e.key.toLowerCase() === "p" && selected) {
       e.preventDefault();
+      if (selected.masked && !selected.pinned) return;
       const pinned = !selected.pinned;
       clips.patch(selected.id, { pinned });
       void api.setPinned(selected.id, pinned).catch(() => clips.patch(selected.id, { pinned: !pinned }));
@@ -231,7 +364,6 @@ export function Picker() {
 
   const body = (
     <div
-      key={openCount}
       onKeyDown={onKey}
       className={cx(
         "flex h-full w-full flex-col overflow-hidden bg-panel",
@@ -244,11 +376,19 @@ export function Picker() {
         <Search size={17} strokeWidth={2} className="shrink-0 text-fg-3" />
         <input
           ref={inputRef}
+          role="combobox"
+          aria-label="Search clipboard"
+          aria-controls="picker-results"
+          aria-expanded
+          aria-keyshortcuts="Control+f Meta+f"
+          aria-autocomplete="list"
+          aria-activedescendant={selected && visibleRows.some((r) => r.index === selIndex) ? `picker-${selected.id}` : undefined}
           value={search}
           onChange={(e) => {
             setSearch(e.target.value);
-            setSel(0);
+            setSelectedId(null);
             setMenu(null);
+            v.scrollToOffset(0);
           }}
           autoFocus
           spellCheck={false}
@@ -257,6 +397,21 @@ export function Picker() {
           className="h-full min-w-0 flex-1 bg-transparent text-[15px] text-fg outline-none placeholder:text-fg-3"
         />
         <button
+          type="button"
+          title={`Filter by collection and device (${MOD}+F)`}
+          aria-label="Filter by collection and device"
+          aria-expanded={filters}
+          onClick={toggleFilters}
+          className={cx("inline-flex h-7 max-w-[170px] items-center gap-1.5 rounded-lg px-2 text-xs",
+            scoped || filters ? "bg-accent-soft text-accent-text" : "text-fg-3 hover:bg-hover")}
+        >
+          <SlidersHorizontal size={15} className="shrink-0" />
+          <span className="truncate">{[
+            scope.collection && (folder?.name ?? "Removed collection"),
+            scope.device && (device?.name ?? "Unknown device"),
+          ].filter(Boolean).join(" · ") || "Filters"}</span>
+        </button>
+        <button
           onClick={() => void api.showDashboard()}
           title={`Open dashboard (${MOD}+D)`}
           className="grid h-7 w-7 place-items-center rounded-lg text-fg-3 transition-colors hover:bg-hover hover:text-fg"
@@ -264,6 +419,27 @@ export function Picker() {
           <LayoutDashboard size={15} strokeWidth={1.9} />
         </button>
       </div>
+
+      {filters && (
+        <div className="flex shrink-0 items-center gap-2 px-4 pb-2 text-xs">
+          <select ref={folderRef} value={scope.collection} aria-label="Collection"
+            className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-panel px-2"
+            onChange={(e) => chooseScope({ ...scope, collection: e.target.value })}>
+            <option value="">All collections</option>
+            {scope.collection && !folder && <option disabled value={scope.collection}>Removed collection</option>}
+            {collections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          <select value={scope.device} aria-label="Last copied on"
+            className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-panel px-2"
+            onChange={(e) => chooseScope({ ...scope, device: e.target.value })}>
+            <option value="">All devices</option>
+            {scope.device && !device && <option disabled value={scope.device}>Unknown device</option>}
+            {devices.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+          </select>
+          <button className="px-2 text-fg-2" onClick={() => chooseScope(ALL)}>Clear</button>
+          <button className="px-2 text-accent-text" onClick={toggleFilters}>Done</button>
+        </div>
+      )}
 
       {/* Kind chips */}
       <div
@@ -291,9 +467,22 @@ export function Picker() {
         })}
       </div>
 
+      {head && (
+        <button className="flex items-center justify-between bg-accent-soft px-4 py-2 text-xs text-accent-text"
+          onClick={() => void pasteNext()}>
+          <span>Paste next · {head.count} in queue</span>
+          <Kbd>{MOD}+Shift+Enter</Kbd>
+        </button>
+      )}
+
       {/* List */}
-      <div ref={listRef} className="scroll-y min-h-0 flex-1 px-2 py-1.5" role="listbox">
-        {items.length === 0 && !clips.loading ? (
+      <div ref={listRef} id="picker-results" className="scroll-y min-h-0 flex-1 px-2 py-1.5" role="listbox" aria-label="Clipboard results" aria-busy={waiting}>
+        {clips.error ? (
+          <div role="alert" className="grid h-full place-content-center gap-2 text-center text-sm">
+            {clips.error}
+            <button className="text-accent-text" onClick={() => { refresh(); inputRef.current?.focus(); }}>Retry</button>
+          </div>
+        ) : items.length === 0 && !waiting ? (
           <div className="grid h-full place-items-center pb-6 text-center">
             <div>
               <div className="text-[13px] font-medium text-fg-2">
@@ -306,7 +495,7 @@ export function Picker() {
           </div>
         ) : (
           <div className="relative" style={{ height: v.getTotalSize() }}>
-            {v.getVirtualItems().map((vi) => {
+            {visibleRows.map((vi) => {
               const c = items[vi.index];
               return (
                 <div
@@ -318,7 +507,7 @@ export function Picker() {
                     clip={c}
                     index={vi.index}
                     selected={vi.index === selIndex}
-                    onHover={setSel}
+                    onHover={(i) => ready && setSelectedId(items[i].id)}
                     onPick={(i, plain) => void paste(items[i], plain)}
                   />
                 </div>
@@ -335,7 +524,7 @@ export function Picker() {
             <ClipboardCheck size={14} />
             {hint}
           </span>
-        ) : (
+        ) : waiting ? <span role="status">Finding clips…</span> : (
           <>
             <Hint keys={["↵"]} label="Paste" />
             <Hint keys={["⇧", "↵"]} label="Plain text" />
@@ -448,6 +637,9 @@ const PickerRow = memo(function PickerRow({
   return (
     <div
       role="option"
+      id={`picker-${clip.id}`}
+      aria-posinset={index + 1}
+      aria-label={clip.masked ? "Sensitive clip, masked" : undefined}
       aria-selected={selected}
       onMouseMove={(e) => !selected && pointerMoved(e) && onHover(index)}
       onMouseDown={(e) => e.preventDefault()}
@@ -459,7 +651,10 @@ const PickerRow = memo(function PickerRow({
     >
       <RowLead clip={clip} />
       <div className="min-w-0 flex-1">
-        <RowText clip={clip} />
+        {favoriteName(clip) && clip.match?.field !== "alias" && (
+          <div className="truncate text-[11px] font-semibold text-accent-text">{favoriteName(clip)}</div>
+        )}
+        {excerptFor(clip) ? <MatchExcerpt clip={clip} /> : <RowText clip={clip} />}
       </div>
       <div className="flex shrink-0 items-center gap-2 text-[11.5px] text-fg-3">
         {clip.pinned && <Star size={11} strokeWidth={2.4} className="fill-current text-[#f5b301]" />}

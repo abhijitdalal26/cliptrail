@@ -109,6 +109,178 @@ fn start_client(dir: &Path, ks: &Arc<MemoryKeyStore>) -> clipd_sync::ClientHandl
     .unwrap()
 }
 
+fn loopback(dir: &Path, ks: &Arc<MemoryKeyStore>, port: u16) -> HubConfig {
+    let mut cfg = HubConfig::new(dir.to_owned(), ks.clone());
+    cfg.port = port;
+    cfg.bind = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    cfg
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enrollment_filters_cleared_history_without_changing_offline_peers() {
+    use clipd_core::ClearScope;
+    let (host, early, late) = (
+        TempDir::new("host"),
+        TempDir::new("early"),
+        TempDir::new("late"),
+    );
+    let (hk, ek, lk) = (
+        Arc::new(MemoryKeyStore::default()),
+        Arc::new(MemoryKeyStore::default()),
+        Arc::new(MemoryKeyStore::default()),
+    );
+    let (hp, ep, lp) = (pipeline(&host.0), pipeline(&early.0), pipeline(&late.0));
+    let hub = hub::start(loopback(&host.0, &hk, 0)).await.unwrap();
+    let port = hub.port();
+    let db = SyncDb::open(&host.0.join("sync.db")).unwrap();
+    text(&hp, "before first pairing");
+    hub.notify_local_change();
+    wait("pre-pair publish", || db.head_seq().unwrap() == 1).await;
+    hp.clear_history(false, ClearScope::LocalOnly).unwrap();
+    text(&hp, "kept");
+    let expired = text(&hp, "retained away later");
+    hub.notify_local_change();
+    wait("published before retention", || db.head_seq().unwrap() >= 3).await;
+    let offer = hub.create_offer();
+    assert_eq!(offer.history_count, Some(2));
+    client::pair(&early.0, ek.clone(), &offer.uri, "A", "android")
+        .await
+        .unwrap();
+    // The first peer stays offline through a retention sweep and a second enrollment.
+    hp.delete_local(&expired).unwrap();
+    let offer = hub.create_offer();
+    assert_eq!(offer.history_count, Some(1));
+    client::pair(&late.0, lk.clone(), &offer.uri, "B", "android")
+        .await
+        .unwrap();
+    hub.shutdown().await;
+    let hub = hub::start(loopback(&host.0, &hk, port)).await.unwrap();
+    let a = start_client(&early.0, &ek);
+    let b = start_client(&late.0, &lk);
+    text(&hp, "after enrollment");
+    hub.notify_local_change();
+    wait("both caught up", || {
+        [&ep, &lp]
+            .iter()
+            .all(|p| find(p, "after enrollment").is_some())
+    })
+    .await;
+    for p in [&ep, &lp] {
+        assert!(find(p, "before first pairing").is_none());
+        assert!(find(p, "kept").is_some());
+    }
+    assert!(find(&ep, "retained away later").is_some());
+    assert!(find(&lp, "retained away later").is_none());
+    // Simulate a publisher descheduled after committing but before notifying.
+    // The next publisher's wake must deliver both rows in durable order.
+    let engine = Engine::open(&host.0, &*hk).unwrap();
+    let event = Event::ClipAdded(Box::new(ClipAdded {
+        hash: b64(&[23; 32]),
+        kind: Kind::Text,
+        subkind: None,
+        text: Some("delayed notification".into()),
+        html: None,
+        files: Vec::new(),
+        source_app: None,
+        origin: engine.device_id().to_owned(),
+        created_at: now_millis(),
+        last_seen_at: now_millis(),
+        copy_count: 1,
+        image: None,
+    }));
+    db.append_envelope(
+        &engine.seal(&event).unwrap(),
+        &engine.keys.hash_tag(&[23; 32]),
+        event.kind_name(),
+        now_millis(),
+    )
+    .unwrap();
+    text(&hp, "before first pairing");
+    hub.notify_local_change();
+    wait("intentional recopy", || {
+        [&ep, &lp]
+            .iter()
+            .all(|p| find(p, "before first pairing").is_some())
+    })
+    .await;
+    for p in [&ep, &lp] {
+        assert!(find(p, "delayed notification").is_some());
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+    hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restore_reaches_live_offline_and_new_peers() {
+    let host = TempDir::new("restore");
+    let hk = Arc::new(MemoryKeyStore::default());
+    let hp = pipeline(&host.0);
+    let hub = hub::start(loopback(&host.0, &hk, 0)).await.unwrap();
+    let dir = TempDir::new("live");
+    let ks = Arc::new(MemoryKeyStore::default());
+    client::pair(
+        &dir.0,
+        ks.clone(),
+        &hub.create_offer().uri,
+        "Live",
+        "android",
+    )
+    .await
+    .unwrap();
+    let p = pipeline(&dir.0);
+    let peer = start_client(&dir.0, &ks);
+    let id = text(&hp, "restore me");
+    let created = hp.store().get(&id).unwrap().unwrap().summary.created_at;
+    hp.store().set_pinned(&id, true).unwrap();
+    hub.notify_local_change();
+    let restored =
+        |p: &Pipeline| find(p, "restore me").is_some_and(|s| s.pinned && s.created_at == created);
+    wait("original pin", || restored(&p)).await;
+    let old = SyncDb::open(&host.0.join("sync.db"))
+        .unwrap()
+        .envelopes_since(0, 1)
+        .unwrap()
+        .remove(0);
+    hp.trash(&id).unwrap();
+    hub.notify_local_change();
+    wait("remote delete", || find(&p, "restore me").is_none()).await;
+    let e = Engine::open(&dir.0, &*ks).unwrap();
+    assert!(!e.apply_envelope(&old.env).unwrap().1.changed);
+    assert!(find(&p, "restore me").is_none());
+    hp.restore(&id).unwrap();
+    hub.notify_local_change();
+    wait("live restore", || restored(&p)).await;
+    peer.shutdown().await;
+    hp.trash(&id).unwrap();
+    hp.restore(&id).unwrap();
+    text(&hp, "after restore");
+    hub.notify_local_change();
+    let peer = start_client(&dir.0, &ks);
+    let late = TempDir::new("restore-late");
+    let lk = Arc::new(MemoryKeyStore::default());
+    client::pair(
+        &late.0,
+        lk.clone(),
+        &hub.create_offer().uri,
+        "Late",
+        "android",
+    )
+    .await
+    .unwrap();
+    let lp = pipeline(&late.0);
+    let newcomer = start_client(&late.0, &lk);
+    wait("replayed restore", || {
+        [&lp, &p]
+            .iter()
+            .all(|p| restored(p) && find(p, "after restore").is_some())
+    })
+    .await;
+    peer.shutdown().await;
+    newcomer.shutdown().await;
+    hub.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hub_and_clients_sync_everything() {
     let (hub_dir, a_dir, b_dir) = (TempDir::new("hub"), TempDir::new("a"), TempDir::new("b"));
@@ -279,6 +451,8 @@ async fn hub_and_clients_sync_everything() {
     wait("A connected", || a.status().is_ok_and(|s| s.connected)).await;
     let st = a.status().unwrap();
     assert_eq!(st.outbox, 0);
+    assert!(st.head_seq > 0);
+    assert_eq!(st.head_seq, st.last_seq);
     assert!(st.devices.iter().any(|d| d.name == "Test Hub"));
 
     // No echo: every envelope's sender is the device the change came from.
@@ -482,11 +656,10 @@ async fn reconnect_now_skips_the_backoff() {
     hub.shutdown().await;
 }
 
-/// A phone that pairs again (reinstall, or unpair + pair) replaces its old
-/// entry instead of being listed twice, and a dead remembered address
-/// doesn't keep a client from the hub.
+/// Display names and platforms are labels. Neither an offline peer nor its
+/// historical clips should be reassigned to a newly paired namesake.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn pairing_again_replaces_the_old_entry() {
+async fn same_name_pairing_preserves_offline_device_and_attribution() {
     let hub_dir = TempDir::new("rehub");
     let hub_ks = Arc::new(MemoryKeyStore::default());
     let hub = hub::start(HubConfig {
@@ -516,7 +689,7 @@ async fn pairing_again_replaces_the_old_entry() {
             .collect()
     };
 
-    // The same phone twice: the first entry is retired.
+    // Two offline phones of the same model.
     let (old_dir, old_ks) = (TempDir::new("old"), Arc::new(MemoryKeyStore::default()));
     let (new_dir, new_ks) = (TempDir::new("new"), Arc::new(MemoryKeyStore::default()));
     let old_id = pair(&old_dir, &old_ks, "Phone").await;
@@ -533,16 +706,16 @@ async fn pairing_again_replaces_the_old_entry() {
         old.shutdown().await;
     }
     let new_id = pair(&new_dir, &new_ks, "Phone").await;
+    assert_eq!(active(&hub).len(), 2);
+    assert!(active(&hub).contains(&old_id));
+    assert!(active(&hub).contains(&new_id));
+    assert_eq!(find(&hp, "from the old phone").unwrap().device_id, old_id);
+    let old = start_client(&old_dir.0, &old_ks);
+    wait("old phone reconnects", || old.status().unwrap().connected).await;
+    assert!(hub.revoke(&old_id).unwrap());
+    old.shutdown().await;
     assert_eq!(active(&hub), vec![new_id.clone()]);
-    // ...and is credited to the phone's new pairing, so it isn't listed twice.
-    assert_eq!(find(&hp, "from the old phone").unwrap().device_id, new_id);
-    assert!(
-        clipd_sync::status(&hub_dir.0, &*hub_ks)
-            .unwrap()
-            .devices
-            .iter()
-            .any(|d| d.id == old_id && d.revoked_at.is_some())
-    );
+    assert_eq!(find(&hp, "from the old phone").unwrap().device_id, old_id);
 
     // A dead address first in the list doesn't stop the client.
     let db = SyncDb::open(&new_dir.0.join("sync.db")).unwrap();
@@ -567,6 +740,41 @@ async fn pairing_again_replaces_the_old_entry() {
 
     phone.shutdown().await;
     hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn older_local_file_beyond_list_limit_remains_fetchable() {
+    let dir = TempDir::new("old-file");
+    let keys = MemoryKeyStore::default();
+    clipd_sync::init_hub(&dir.0, &keys, "Laptop").unwrap();
+    let engine = Engine::open(&dir.0, &keys).unwrap();
+    let p = &engine.pipeline;
+    let file = dir.0.join("original.pdf");
+    std::fs::write(&file, b"test fixture").unwrap();
+    let ingest = |path: PathBuf, at: i64| {
+        p.ingest(RawClip {
+            content: RawContent::Files(vec![path.to_string_lossy().into_owned()]),
+            source_app: None,
+            captured_at: at,
+            source_url: None,
+        })
+        .unwrap()
+    };
+    let IngestOutcome::Stored { id, .. } = ingest(file, 10) else {
+        panic!("expected fixture")
+    };
+    let hash = p.store().content_hash(&id).unwrap().unwrap();
+    let blob_id = engine.keys.blob_id(&hash);
+    for i in 0..1_000 {
+        ingest(dir.0.join(format!("later-{i}.pdf")), 11 + i);
+    }
+    let sealed = engine.seal_file(&blob_id, 0, false).unwrap();
+    assert_eq!(
+        engine.open_file(&blob_id, 0, false, &sealed).unwrap(),
+        b"test fixture"
+    );
+    p.delete_local(&id).unwrap();
+    assert!(engine.seal_file(&blob_id, 0, false).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -885,6 +1093,7 @@ async fn manual_phone_receives_only_explicit_sends() {
         .unwrap();
     let mut uri = clipd_sync::pairing::PairUri::parse(&offer.uri).unwrap();
     assert!(uri.manual);
+    assert_eq!(offer.history_count, Some(0));
     uri.hosts = vec![format!("127.0.0.1:{}", hub.port())];
     uri.manual = false;
     assert!(
@@ -909,6 +1118,10 @@ async fn manual_phone_receives_only_explicit_sends() {
     .await
     .unwrap();
     assert_eq!(outcome.backfilled, 0);
+    let err = clipd_sync::relay_add(&phone.0, phone_keys.clone(), "https://relay.invalid", None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("LAN-only"));
     let mut second = clipd_sync::pairing::PairUri::parse(&hub.create_offer().uri).unwrap();
     second.hosts = uri.hosts.clone();
     assert!(
@@ -954,6 +1167,8 @@ async fn manual_phone_receives_only_explicit_sends() {
     assert!(find(&mobile, "desktop private history").is_none());
     assert!(find(&desktop, "phone private history").is_none());
     assert_eq!(restarted.status().unwrap().head_seq, 1);
+    assert!(restarted.revoke(peer.device_id()).unwrap());
+    assert!(restarted.send_clip(&root.0, &id).is_err());
     receiver.shutdown().await;
     restarted.shutdown().await;
     other_hub.shutdown().await;

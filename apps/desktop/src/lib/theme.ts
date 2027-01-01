@@ -42,7 +42,7 @@ export function setThemePref(next: ThemePref, persist = true) {
   if (persist) {
     void api
       .getSettings()
-      .then((v) => (v.settings.theme === next ? v : api.updateSettings({ ...v.settings, theme: next })))
+      .then((v) => (v.settings.theme === next ? v : api.updateSettings({ theme: next })))
       .catch(() => undefined);
   }
 }

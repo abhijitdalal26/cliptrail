@@ -76,7 +76,7 @@ export interface RelayHello {
 }
 
 export interface SyncView {
-  phones?: { pair_id: string; device_id: string; name: string }[];
+  phones?: { pair_id: string; device_id: string; name: string; online: boolean; last_seen: Millis | null }[];
   enabled: boolean;
   port: number;
   status: SyncStatus;
@@ -87,6 +87,7 @@ export interface SyncView {
 }
 
 export interface OfferView {
+  history_count?: number | null;
   uri: string;
   expires_at: Millis;
   hosts: string[];

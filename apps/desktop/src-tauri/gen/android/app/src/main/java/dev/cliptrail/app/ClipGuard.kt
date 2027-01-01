@@ -7,6 +7,7 @@ import kotlin.math.abs
 enum class Outcome { OK, DUPLICATE, DROPPED, FAILED }
 
 enum class Verdict(val label: String, val outcome: Outcome) {
+    SAVING("save in progress", Outcome.DUPLICATE),
     ACCEPTED("captured", Outcome.OK),
     DUPLICATE_SAME_CLIP("same clip again", Outcome.DUPLICATE),
     DUPLICATE_CONTENT("same content re-copied", Outcome.DUPLICATE),
@@ -25,6 +26,24 @@ enum class Verdict(val label: String, val outcome: Outcome) {
 data class ClipSnapshot(val timestampMs: Long, val hash: String?, val sensitive: Boolean)
 
 class ClipGuard(val freshWindowMs: Long = 5_000, private val capacity: Int = 500) {
+    // A failed or paused ingest must leave the last successful timestamp intact.
+    private val pending = HashSet<ClipSnapshot>()
+
+    fun reserve(snap: ClipSnapshot?): Verdict {
+        if (snap == null || snap.sensitive || snap.hash == null)
+            return evaluate(snap, 0, false)
+        if (snap.timestampMs > 0 && snap.timestampMs == lastSeenTimestamp)
+            return Verdict.DUPLICATE_SAME_CLIP
+        if (!pending.add(snap)) return Verdict.SAVING
+        return if (snap.hash in known) Verdict.DUPLICATE_CONTENT else Verdict.ACCEPTED
+    }
+
+    fun complete(snap: ClipSnapshot, saved: Boolean) {
+        if (!pending.remove(snap) || !saved) return
+        if (snap.timestampMs > lastSeenTimestamp) markSeen(snap.timestampMs)
+        snap.hash?.let(::remember)
+    }
+
     private val order = ArrayDeque<String>()
     private val known = HashSet<String>()
 
@@ -70,6 +89,7 @@ class ClipGuard(val freshWindowMs: Long = 5_000, private val capacity: Int = 500
     }
 
     fun clear() {
+        pending.clear()
         order.clear()
         known.clear()
         lastSeenTimestamp = 0
@@ -116,3 +136,8 @@ object Preview {
         return if (flat.length <= max) flat else flat.take(max) + "…"
     }
 }
+
+fun imageBatchMessage(stored: Int, repeated: Int, skipped: Int, failed: Int, overLimit: Int): String =
+    listOf(stored to "saved", repeated to "updated", skipped to "skipped", failed to "failed",
+        overLimit to "over the 20-image limit")
+        .filter { it.first > 0 }.joinToString(" · ") { (count, label) -> "$count $label" }

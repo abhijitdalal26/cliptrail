@@ -1,3 +1,4 @@
+import { syncProgress } from "../lib/syncProgress";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -23,7 +24,7 @@ import { platformIcon, reconnectNow, syncApi, useDeviceInfo, useSyncView } from 
 import { remoteImageFile } from "../lib/media";
 import { useTheme } from "../lib/theme";
 import { dismiss, toast } from "../lib/toast";
-import { ALL_KINDS, type ClipSummary, type Collection, type Kind, type ListQuery, type Stats } from "../lib/types";
+import { ALL_KINDS, type ClipSummary, type Collection, type ListQuery, type Stats } from "../lib/types";
 import { collectionsLoaded, useCollections } from "../lib/collections";
 import { CollectionDialog, CollectionIcon } from "../components/Collections";
 import { useClips } from "../lib/useClips";
@@ -32,14 +33,17 @@ import { Preview } from "../dashboard/Preview";
 import { Timeline, type TimelineHandle } from "../dashboard/Timeline";
 import { MobileSettings } from "./MobileSettings";
 
-/** A kind, favorites, the clips from one device ("dev:<id>") or in one collection ("col:<id>"). */
-type Filter = "all" | "pinned" | Kind | `dev:${string}` | `col:${string}`;
-const UNDO_MS = 5000;
+import { dateBounds } from "../dashboard/navigation";
+import { DateFilterButton, type DateFilter } from "../components/DateFilter";
+import { useWindowVisible, windowVisibility } from "../lib/windowVisibility";
+import { emptyFilters, toggleFilter, isActive, type Filter } from "./filters";
 
 /** Phone layout: search on top, kind chips, day-grouped list, full-screen clip sheet, settings sheet. */
 export function MobileApp() {
   useTick(60_000);
-  const [filter, setFilter] = useState<Filter>("all");
+  const [filter, setFilter] = useState(emptyFilters);
+  const [dates, setDates] = useState<DateFilter | null>(null);
+  const shown = useWindowVisible();
   const collections = useCollections();
   /** New (null) or edit (a collection) dialog; undefined = closed. */
   const [collectionDialog, setCollectionDialog] = useState<Collection | null | undefined>(undefined);
@@ -69,31 +73,34 @@ export function MobileApp() {
 
   const query = useMemo<ListQuery>(
     () => ({
-      kind: filter !== "all" && filter !== "pinned" && !/^(dev|col):/.test(filter) ? (filter as Kind) : null,
-      pinned_only: filter === "pinned",
-      device_id: filter.startsWith("dev:") ? filter.slice(4) : null,
-      collection_id: filter.startsWith("col:") ? filter.slice(4) : null,
+      ...filter,
+      ...(dates && dateBounds(dates.start, dates.end)),
       search: debounced || null,
     }),
-    [filter, debounced],
+    [filter, dates, debounced],
   );
-  const clips = useClips(query);
+  const clips = useClips(query, 80, false, shown);
 
   // The chosen collection was deleted (here or on another device).
   useEffect(() => {
-    if (filter.startsWith("col:") && collectionsLoaded() && !collections.some((c) => `col:${c.id}` === filter)) {
-      setFilter("all");
+    if (filter.collection_id && collectionsLoaded() && !collections.some((c) => c.id === filter.collection_id)) {
+      setFilter((prev) => ({ ...prev, collection_id: null }));
     }
   }, [filter, collections]);
 
-  // ---------- pending deletes (undo) ----------
+  // ---------- pending deletes ----------
   const [pending, setPending] = useState<Set<string>>(new Set());
-  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const visible = useMemo(() => clips.items.filter((c) => !pending.has(c.id)), [clips.items, pending]);
   const open = clips.items.find((c) => c.id === openId) ?? null;
 
+  const metadataRequest = useRef(0);
+  const invalidateMetadata = useCallback(() => { metadataRequest.current++; }, []);
   const refreshMeta = useCallback(() => {
-    void api.stats().then(setStats).catch(() => undefined);
+    if (!windowVisibility.snapshot()) return;
+    const request = ++metadataRequest.current;
+    void api.stats().then((next) => {
+      if (request === metadataRequest.current && windowVisibility.snapshot()) setStats(next);
+    }).catch(() => undefined);
   }, []);
 
   const refreshStatus = useCallback(() => {
@@ -121,6 +128,7 @@ export function MobileApp() {
   });
 
   useEffect(() => {
+    if (!shown) return;
     refreshMeta();
     refreshStatus();
     checkPairLink();
@@ -137,15 +145,15 @@ export function MobileApp() {
       checkPairLink();
       refreshAll();
     };
-    document.addEventListener("visibilitychange", onVisible);
+
     window.addEventListener("focus", onVisible);
     return () => {
       clearTimeout(t);
       un();
-      document.removeEventListener("visibilitychange", onVisible);
+      invalidateMetadata();
       window.removeEventListener("focus", onVisible);
     };
-  }, [refreshMeta, refreshStatus, checkPairLink, refreshAll]);
+  }, [refreshMeta, refreshStatus, checkPairLink, refreshAll, shown, invalidateMetadata]);
 
   // ---------- back gesture / Escape ----------
   const back = useEvent((): boolean => {
@@ -167,8 +175,9 @@ export function MobileApp() {
       searchRef.current?.blur();
       return true;
     }
-    if (filter !== "all") {
-      setFilter("all");
+    if (!isActive(filter, "all") || dates) {
+      setFilter(emptyFilters);
+      setDates(null);
       return true;
     }
     return false;
@@ -200,18 +209,32 @@ export function MobileApp() {
   }, [back]);
 
   // ---------- actions ----------
-  const copy = useEvent((id: string, plain: boolean) => {
-    // A copied image file is on the computer: fetch it now (it isn't stored here).
+  const copy = useEvent(async (id: string, plain: boolean, index: number = 0): Promise<boolean> => {
     const c = clips.items.find((x) => x.id === id);
-    const remote = isAndroid && !!c && remoteImageFile(c.kind, c.files);
+    const remote = isAndroid && !!c && remoteImageFile(c.kind, c.files.slice(index, index + 1));
     const busy = remote ? toast({ message: "Getting the image…", tone: "busy", duration: 30_000 }) : 0;
-    (remote ? syncApi.copyFile(id, 0) : api.copyClip(id, plain))
-      .finally(() => busy && dismiss(busy))
-      .then(() => {
-        // Android 13+ confirms every copy itself; a second toast would just repeat it.
-        if (!(isAndroid && (status?.sdk ?? 0) >= 33)) toast(plain ? "Copied as plain text" : "Copied");
-      })
-      .catch((e) => toast({ message: errorMessage(e), tone: "error" }));
+    try {
+      if (remote) {
+        await syncApi.copyFile(id, index);
+      } else if (isAndroid && c?.kind === "image" && !(await api.getClip(id))?.image_path &&
+          !(await syncApi.fetchImage(id).catch(() => false))) {
+        if (!c.thumb_path) throw new Error("Full image unavailable. Reconnect the source device and try again.");
+        toast({ message: "Full image unavailable", action: { label: "Copy preview", run: () => {
+          void api.copyClip(id, false, undefined, true).then(() => toast("Preview copied"))
+            .catch((e) => toast({ message: errorMessage(e), tone: "error" }));
+        } } });
+        return false;
+      } else {
+        await api.copyClip(id, plain);
+      }
+      if (!(isAndroid && (status?.sdk ?? 0) >= 33)) toast(plain ? "Copied as plain text" : "Copied");
+      return true;
+    } catch (e) {
+      toast({ message: errorMessage(e), tone: "error" });
+      return false;
+    } finally {
+      if (busy) dismiss(busy);
+    }
   });
 
   const togglePin = useEvent((c: ClipSummary) => {
@@ -222,7 +245,7 @@ export function MobileApp() {
       .then(() => {
         toast(pinned ? "Added to favorites" : "Removed from favorites");
         refreshMeta();
-        if (filter === "pinned") void clips.refresh();
+        if (filter.pinned_only) void clips.refresh();
       })
       .catch((e) => {
         clips.patch(c.id, { pinned: !pinned });
@@ -230,40 +253,24 @@ export function MobileApp() {
       });
   });
 
-  const undoDelete = useEvent((id: string) => {
-    const t = timers.current.get(id);
-    if (!t) return;
-    clearTimeout(t);
-    timers.current.delete(id);
-    setPending((p) => {
-      const n = new Set(p);
-      n.delete(id);
-      return n;
-    });
-  });
-
-  const remove = useEvent((c: ClipSummary) => {
-    setOpenId(null);
+  const remove = useEvent(async (c: ClipSummary) => {
+    if (pending.has(c.id)) return;
     setPending((p) => new Set(p).add(c.id));
-    const t = setTimeout(() => {
-      timers.current.delete(c.id);
-      api
-        .deleteClip(c.id)
-        .then(() => {
-          void clips.refresh();
-          refreshMeta();
-        })
-        .catch((e) => toast({ message: errorMessage(e), tone: "error" }))
-        .finally(() =>
-          setPending((p) => {
-            const n = new Set(p);
-            n.delete(c.id);
-            return n;
-          }),
-        );
-    }, UNDO_MS);
-    timers.current.set(c.id, t);
-    toast({ message: "Clip deleted", action: { label: "Undo", run: () => undoDelete(c.id) }, duration: UNDO_MS });
+    try {
+      const outcome = await api.deleteClip(c.id);
+      setOpenId(null);
+      toast(outcome === "missing" ? "Clip already removed" : outcome === "trashed" ? "Moved to Trash" : "Clip deleted");
+      refreshMeta();
+      await clips.refresh();
+    } catch (e) {
+      toast({ message: errorMessage(e), tone: "error" });
+    } finally {
+      setPending((p) => {
+        const remaining = new Set(p);
+        remaining.delete(c.id);
+        return remaining;
+      });
+    }
   });
 
   const saveNow = () => {
@@ -274,7 +281,8 @@ export function MobileApp() {
   };
 
   const pick = (f: Filter) => {
-    setFilter(f);
+    setFilter((prev) => toggleFilter(prev, f));
+    if (f === "all") setDates(null);
     timeline.current?.scrollToTop();
   };
 
@@ -283,7 +291,7 @@ export function MobileApp() {
 
   // ---------- derived ----------
   const byKind = new Map(stats?.by_kind ?? []);
-  const byDevice = (stats?.by_device ?? []).length > 1 ? (stats?.by_device ?? []) : [];
+  const byDevice = stats?.by_device ?? [];
   const chips: { f: Filter; label: string; count?: number; icon: React.ReactNode; collection?: Collection }[] = [
     { f: "all", label: "All", count: stats?.total, icon: <Layers size={14} strokeWidth={2} /> },
     { f: "pinned", label: "Favorites", count: stats?.pinned, icon: <Star size={14} strokeWidth={2} /> },
@@ -299,7 +307,7 @@ export function MobileApp() {
       const Icon = platformIcon(d.platform);
       return { f: `dev:${id}` as Filter, label: d.name, count: n, icon: <Icon size={14} strokeWidth={2} /> };
     }),
-    ...ALL_KINDS.filter((k) => (byKind.get(k) ?? 0) > 0 || filter === k).map((k) => {
+    ...ALL_KINDS.filter((k) => (byKind.get(k) ?? 0) > 0 || filter.kind === k).map((k) => {
       const Icon = KIND_META[k].icon;
       return {
         f: k as Filter,
@@ -315,7 +323,7 @@ export function MobileApp() {
   ];
   // The Save clipboard button lives on the notification, so nudge until notifications are allowed.
   const setupNeeded = !!status && status.keepAlive && !status.notificationsAllowed;
-  const filtered = filter !== "all" || !!debounced;
+  const filtered = !isActive(filter, "all") || !!debounced || !!dates;
 
   const top = (
     <div className="space-y-2 px-1 pt-1">
@@ -389,12 +397,14 @@ export function MobileApp() {
         </label>
       </header>
 
-      <nav className="no-scrollbar flex shrink-0 gap-2 overflow-x-auto px-4 pt-3 pb-2">
+      <nav className="no-scrollbar flex shrink-0 items-center gap-2 overflow-x-auto px-4 pt-3 pb-2">
+        <DateFilterButton value={dates} onChange={(next) => { setDates(next); timeline.current?.scrollToTop(); }} />
         {chips.map((c) => {
-          const on = filter === c.f;
+          const on = isActive(filter, c.f) && !(dates && c.f === "all");
           return (
             <button
               key={c.f}
+              aria-pressed={on}
               onClick={() => pick(c.f)}
               // Long-press a collection to rename, recolor or delete it.
               onContextMenu={(e) => {
@@ -433,10 +443,14 @@ export function MobileApp() {
       )}
 
       <main className="min-h-0 flex-1">
+        {clips.error && <button className="w-full p-3 text-sm text-accent-text" onClick={() => void clips.refresh()}>
+          Could not load history. Tap to retry.
+        </button>}
+        <div inert={!!clips.error || !shown || debounced !== search.trim()} className="h-full">
         <Timeline
           ref={timeline}
           items={visible}
-          loading={clips.loading}
+          loading={clips.loading || !!clips.error || !shown}
           hasMore={clips.hasMore}
           filtered={filtered}
           shortcut=""
@@ -449,6 +463,7 @@ export function MobileApp() {
           onCopy={copyById}
           onTogglePin={togglePin}
         />
+        </div>
       </main>
 
       {isAndroid && !openId && !settings && (
@@ -488,6 +503,7 @@ function SyncChip({ onOpen }: { onOpen: () => void }) {
   if (!v || !v.status.configured || v.status.role !== "client") return null;
   const ok = v.enabled && v.status.connected;
   const offline = v.enabled && !ok;
+  const { pending } = syncProgress(v.status);
   const hub = v.status.hub_name ?? "your computer";
 
   const tryNow = () => {
@@ -518,10 +534,10 @@ function SyncChip({ onOpen }: { onOpen: () => void }) {
       {trying ? (
         <RefreshCw size={12} strokeWidth={2.4} className="shrink-0 animate-spin text-fg-3" />
       ) : (
-        <span className={cx("h-[7px] w-[7px] shrink-0 rounded-full", ok ? "bg-success" : "bg-[#f59e0b]")} />
+        <span className={cx("h-[7px] w-[7px] shrink-0 rounded-full", ok && !pending ? "bg-success" : "bg-[#f59e0b]")} />
       )}
       <span className="truncate">
-        {!v.enabled ? "Sync off" : ok ? (v.status.hub_name ?? "Synced") : trying ? "Connecting…" : "Offline · tap to retry"}
+        {!v.enabled ? "Sync off" : ok ? (pending ? "Work pending" : v.status.hub_name ?? "Connected") : trying ? "Connecting…" : "Offline · tap to retry"}
       </span>
     </button>
   );
@@ -537,7 +553,7 @@ function ClipSheet({
 }: {
   clip: ClipSummary;
   onClose: () => void;
-  onCopy: (id: string, plain: boolean) => void;
+  onCopy: (id: string, plain: boolean, index?: number) => Promise<boolean>;
   onTogglePin: (c: ClipSummary) => void;
   onDelete: (c: ClipSummary) => void;
 }) {

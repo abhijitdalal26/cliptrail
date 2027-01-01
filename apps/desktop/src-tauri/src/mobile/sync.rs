@@ -107,7 +107,7 @@ async fn restart_locked() {
 /// Start the client when sync is on and this data dir is paired.
 async fn start() -> CmdResult<Option<ClientHandle>> {
     let core = super::core()?;
-    if !core.settings().sync_enabled {
+    if !core.settings().sync_enabled || core.pipeline().is_err() {
         return Ok(None);
     }
     let ks = super::keystore()?;
@@ -190,15 +190,13 @@ async fn view() -> CmdResult<SyncView> {
 
 fn save_enabled(enabled: bool) -> CmdResult<()> {
     let core = super::core()?;
-    let mut s = core.settings();
-    if s.sync_enabled == enabled {
-        return Ok(());
-    }
-    s.sync_enabled = enabled;
-    let s = s.normalized();
-    s.save(&core.data_dir)
-        .map_err(|e| format!("Couldn't save settings: {e:#}"))?;
-    *lock(&core.settings) = s;
+    core.change_settings(
+        |s| {
+            s.sync_enabled = enabled;
+            Ok(())
+        },
+        |_, _| Ok(()),
+    )?;
     super::emit("settings-changed", ());
     Ok(())
 }
@@ -331,10 +329,6 @@ pub async fn sync_fetch_image(id: String) -> CmdResult<bool> {
 /// served by `clipimg://`, and pruned to the newest `FILE_CACHE_KEEP`.
 const FILE_CACHE_DIR: &str = "file-cache";
 const FILE_CACHE_KEEP: usize = 60;
-/// Plain copies handed to Android (clipboard via the FileProvider, or the
-/// Gallery). Must match `file_paths.xml`; holds only the latest one.
-const FILE_OUT_DIR: &str = "clipboard-out";
-
 fn running_client() -> CmdResult<Arc<ClientHandle>> {
     lock(&CTL.running)
         .clone()
@@ -393,13 +387,10 @@ fn prune_file_cache(dir: &std::path::Path) {
 async fn fetch_to_out(app: &AppHandle, id: &str, index: usize) -> CmdResult<(String, String)> {
     let p = crate::commands::pipeline(app)?;
     let (bytes, name) = fetch_named(app, id, index).await?;
-    let dir = p.config().data_dir.join(FILE_OUT_DIR);
-    let out = dir.join(&name);
     crate::commands::blocking(move || {
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        std::fs::write(&out, bytes).map_err(|e| e.to_string())?;
-        Ok((out.to_string_lossy().into_owned(), name))
+        let path = clipd_core::imported::handoff(&p.config().data_dir, &bytes)
+            .map_err(|_| "Couldn't prepare the file")?;
+        Ok((path, name))
     })
     .await
 }
@@ -431,12 +422,6 @@ async fn fetch_named(app: &AppHandle, id: &str, index: usize) -> CmdResult<(Vec<
         .map_err(friendly)?;
     Ok((bytes, name))
 }
-
-/// Imported files wait here (app-private) until the user saves or shares them.
-/// Must match `file_paths.xml`.
-const IMPORT_DIR: &str = "imported";
-/// Older imports are removed past this many (Saved copies in Downloads stay).
-const IMPORT_KEEP: usize = 20;
 
 /// What the UI shows for a file that was imported to the phone.
 #[derive(Serialize)]
@@ -472,49 +457,24 @@ fn view_of(f: &clipd_core::imported::ImportedFile) -> ImportedView {
 #[tauri::command]
 pub async fn sync_import_file(app: AppHandle, id: String, index: usize) -> CmdResult<ImportedView> {
     let (bytes, name) = fetch_named(&app, &id, index).await?;
-    let root = crate::commands::pipeline(&app)?
-        .config()
-        .data_dir
-        .join(IMPORT_DIR);
-    let dir_name: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    let dir = root.join(format!("{dir_name}-{index}"));
-    let out = dir.join(&name);
-    let size = bytes.len() as u64;
-    let path = out.to_string_lossy().into_owned();
+    let p = crate::commands::pipeline(&app)?;
     crate::commands::blocking(move || {
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        std::fs::write(&out, bytes).map_err(|e| e.to_string())?;
-        prune_imports(&root);
-        Ok(())
+        let idx = clipd_core::imported::ImportedFiles::open(&p.config().data_dir);
+        let f = idx
+            .store_file(&id, index, &name, &bytes)
+            .map_err(|_| "Could not protect the imported file")?;
+        if p.store()
+            .get(&id)
+            .map_err(|_| "Could not check clip")?
+            .is_none()
+        {
+            idx.forget(&id, index)
+                .map_err(|_| "Could not remove import")?;
+            return Err("Clip no longer exists".into());
+        }
+        Ok(view_of(&f))
     })
-    .await?;
-    let f = clipd_core::imported::ImportedFile {
-        path,
-        uri: None,
-        mime: clipd_core::imported::mime_for(&name).into(),
-        size,
-        at: clipd_core::now_millis(),
-    };
-    imported_index(&app)?
-        .put(&id, index, f.clone())
-        .map_err(|e| format!("{e:#}"))?;
-    Ok(view_of(&f))
-}
-
-/// Keep the newest `IMPORT_KEEP` import folders.
-fn prune_imports(root: &std::path::Path) {
-    let Ok(rd) = std::fs::read_dir(root) else {
-        return;
-    };
-    let mut dirs: Vec<_> = rd
-        .filter_map(|e| e.ok())
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
-    dirs.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, p) in dirs.into_iter().skip(IMPORT_KEEP) {
-        let _ = std::fs::remove_dir_all(p);
-    }
+    .await
 }
 
 /// The imported copy of a file, if there is one that's still on the phone.
@@ -577,7 +537,7 @@ pub async fn sync_copy_imported(app: AppHandle, id: String, index: usize) -> Cmd
     super::bridge::call::<serde_json::Value>(
         &app,
         "writeClipboard",
-        serde_json::json!({ "imagePath": f.path }),
+        serde_json::json!({ "imagePath": f.path, "name": f.name }),
     )
     .await?;
     Ok(())
@@ -592,7 +552,7 @@ pub async fn sync_save_imported(
 ) -> CmdResult<ImportedView> {
     let mut f = imported_or_err(&app, &id, index)?;
     if f.uri.is_none() {
-        let name = clipd_core::imported::safe_file_name(&f.path);
+        let name = clipd_core::imported::safe_file_name(&f.name);
         let saved = super::bridge::call::<SavedFile>(
             &app,
             "saveToDownloads",
@@ -614,7 +574,7 @@ pub async fn sync_open_imported(app: AppHandle, id: String, index: usize) -> Cmd
     super::bridge::call::<serde_json::Value>(
         &app,
         "openFile",
-        serde_json::json!({ "path": f.path, "mime": f.mime }),
+        serde_json::json!({ "path": f.path, "mime": f.mime, "name": f.name }),
     )
     .await
     .map(|_| ())
@@ -623,11 +583,11 @@ pub async fn sync_open_imported(app: AppHandle, id: String, index: usize) -> Cmd
 /// Copy a file that's on the computer to the phone's clipboard.
 #[tauri::command]
 pub async fn sync_copy_file(app: AppHandle, id: String, index: usize) -> CmdResult<()> {
-    let (path, _) = fetch_to_out(&app, &id, index).await?;
+    let (path, name) = fetch_to_out(&app, &id, index).await?;
     super::bridge::call::<serde_json::Value>(
         &app,
         "writeClipboard",
-        serde_json::json!({ "imagePath": path }),
+        serde_json::json!({ "imagePath": path, "name": name }),
     )
     .await?;
     Ok(())

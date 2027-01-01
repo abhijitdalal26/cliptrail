@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { format, startOfDay } from "date-fns";
-import { AlertTriangle, CalendarDays, Flame, FolderInput, Keyboard, Pencil } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Flame, FolderInput, Keyboard, PanelRight, Pencil } from "lucide-react";
 import { api, errorMessage, isTauri, listen, onClipsChanged, type LockView } from "../lib/api";
 import { appName } from "../lib/apps";
 import { dayKey, plural } from "../lib/format";
@@ -12,6 +12,7 @@ import type { CaptureState, ClipSummary, Collection, ListQuery, Stats } from "..
 import { collectionsLoaded, moveClip, useCollections } from "../lib/collections";
 import { CollectionDialog, CollectionIcon } from "../components/Collections";
 import { useClips } from "../lib/useClips";
+import { useWindowVisible, windowVisibility } from "../lib/windowVisibility";
 import { RECENT_DAYS, type View } from "../lib/view";
 import { Button, Chip, Segmented } from "../components/ui";
 import { Toasts } from "../components/Toasts";
@@ -20,12 +21,17 @@ import { LockScreen } from "./LockScreen";
 import { Preview } from "./Preview";
 import { SettingsDialog } from "./SettingsDialog";
 import { ShortcutsSheet } from "./ShortcutsSheet";
+import { useQueuePublisher } from "../lib/queueEvents";
+import { addToQueue, QUEUE_LIMIT } from "../lib/queue";
+import { QueueDialog } from "./QueueDialog";
 import { Sidebar } from "./Sidebar";
 import { Timeline, type TimelineHandle } from "./Timeline";
 import { UpdateNotices } from "./Updates";
 import { Welcome } from "./Welcome";
 import { TitleBar } from "./TitleBar";
 import { useDeviceInfo } from "../lib/sync";
+import { DateFilterButton, type DateFilter } from "../components/DateFilter";
+import { dashboardKey, dateBounds, deletionNote } from "./navigation";
 
 type Range = "any" | "today" | "7d" | "30d";
 const DAY = 86_400_000;
@@ -33,6 +39,8 @@ const UNDO_MS = 5000;
 
 export function Dashboard() {
   useTick(60_000); // keep relative times fresh
+  const shown = useWindowVisible();
+  const todayStart = startOfDay(Date.now()).getTime();
 
   const [view, setView] = useState<View>({ type: "dashboard" });
   const [app, setApp] = useState<string | null>(null);
@@ -41,7 +49,9 @@ export function Dashboard() {
   const [search, setSearch] = useState("");
   const debounced = useDebounced(search.trim(), 160);
   const [range, setRange] = useState<Range>("any");
-  const [jump, setJump] = useState<{ key: string; before: number } | null>(null);
+  const [jump, setJump] = useState<DateFilter | null>(null);
+  const [compactPane, setCompactPane] = useState<"menu" | "list" | "preview">("list");
+  const [activeOption, setActiveOption] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [modal, setModal] = useState<"settings" | "shortcuts" | null>(null);
   /** New (null) or edit (a collection) dialog; undefined = closed. */
@@ -50,13 +60,31 @@ export function Dashboard() {
   const collection = view.type === "collection" ? (collections.find((c) => c.id === view.id) ?? null) : null;
 
   const [stats, setStats] = useState<Stats | null>(null);
-  const [apps, setApps] = useState<string[]>([]);
   const [dayCounts, setDayCounts] = useState<Map<string, number> | null>(null);
   const [capture, setCapture] = useState<CaptureState>({ paused: false, until: null });
   const [pickerKey, setPickerKey] = useState("Ctrl+Shift+Space");
   const [backendError, setBackendError] = useState<string | null>(null);
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
   const [lock, setLock] = useState<LockView | null>(null);
+
+  const [queue, setQueue] = useState<string[]>([]);
+  const [reviewQueue, setReviewQueue] = useState(false);
+  useQueuePublisher(queue, setQueue);
+  useEffect(() => {
+    if (lock?.state === "locked") {
+      setQueue([]);
+      setReviewQueue(false);
+    }
+  }, [lock]);
+  const toggleQueue = useEvent((clip: ClipSummary) => {
+    if (queue.includes(clip.id)) {
+      setQueue((ids) => ids.filter((id) => id !== clip.id));
+    } else if (queue.length >= QUEUE_LIMIT) {
+      toast(`A paste queue holds up to ${QUEUE_LIMIT} clips`);
+    } else {
+      setQueue((ids) => addToQueue(ids, clip));
+    }
+  });
 
   const searchRef = useRef<HTMLInputElement>(null);
   const timeline = useRef<TimelineHandle>(null);
@@ -65,7 +93,7 @@ export function Dashboard() {
   const query = useMemo<ListQuery>(() => {
     const now = Date.now();
     const from =
-      range === "today" ? startOfDay(now).getTime() : range === "7d" ? now - 7 * DAY : range === "30d" ? now - 30 * DAY : null;
+      range === "today" ? todayStart : range === "7d" ? now - 7 * DAY : range === "30d" ? now - 30 * DAY : null;
     const recentFrom = view.type === "recent" ? now - RECENT_DAYS * DAY : null;
     return {
       kind: view.type === "kind" ? view.kind : null,
@@ -75,14 +103,12 @@ export function Dashboard() {
       device_id: device,
       search: debounced || null,
       from: from ?? recentFrom,
-      before: jump?.before ?? null,
+      ...(jump && dateBounds(jump.start, jump.end)),
     };
-  }, [view, app, device, debounced, range, jump]);
+  }, [view, app, device, debounced, range, jump, todayStart]);
 
   const inTrash = view.type === "trash";
-  const live = useClips(query);
-  const trash = useTrash(inTrash);
-  const clips = inTrash ? trash : live;
+  const clips = useClips(query, 80, inTrash, shown);
 
   // A new filter starts at the newest matching clip.
   useEffect(() => setSelectedId(null), [query]);
@@ -94,29 +120,35 @@ export function Dashboard() {
     }
   }, [view, collections]);
 
-  // ---------- pending deletes (undo) ----------
-  const [pending, setPending] = useState<Set<string>>(new Set());
-  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  /** The "Clip deleted · Undo" toast per pending delete, dismissed on undo. */
-  const undoToasts = useRef(new Map<string, number>());
-  const lastDeleted = useRef<string | null>(null);
-
-  const visible = useMemo(() => clips.items.filter((c) => !pending.has(c.id)), [clips.items, pending]);
+  const lastDeleted = useRef<{ id: string; toast: number; until: number } | null>(null);
+  const deleting = useRef(new Set<string>());
+  const visible = clips.items;
   const selected = visible.find((c) => c.id === selectedId) ?? visible[0] ?? null;
 
   // ---------- meta (sidebar counts, heatmap) ----------
+  const metadataRequest = useRef(0);
+  const invalidateMetadata = useCallback(() => { metadataRequest.current++; }, []);
   const refreshMeta = useCallback(() => {
-    void api.stats().then(setStats).catch(() => undefined);
-    void api.sourceApps().then(setApps).catch(() => undefined);
+    if (!windowVisibility.snapshot()) return;
+    const request = ++metadataRequest.current;
+    void api.stats().then((next) => {
+      if (request === metadataRequest.current) setStats(next);
+    }).catch(() => undefined);
     const from = heatmapStart().getTime();
     void api
       .dayCounts(from, Date.now() + DAY)
-      .then((d) => setDayCounts(new Map(d.map((x) => [x.day, x.count]))))
+      .then((d) => {
+        if (request === metadataRequest.current) setDayCounts(new Map(d.map((x) => [x.day, x.count])));
+      })
       .catch(() => undefined);
   }, []);
 
   useEffect(() => {
-    refreshMeta();
+    if (shown) refreshMeta();
+    return invalidateMetadata;
+  }, [refreshMeta, shown, todayStart, invalidateMetadata]);
+
+  useEffect(() => {
     void api.captureState().then(setCapture).catch(() => undefined);
     void api
       .getSettings()
@@ -133,9 +165,10 @@ export function Dashboard() {
         .then((on) => document.documentElement.classList.toggle("vibrant", on))
         .catch(() => undefined);
     }
-  }, [refreshMeta]);
+  }, []);
 
   const refreshAll = useEvent(() => {
+    if (!windowVisibility.snapshot()) return;
     void clips.refresh();
     refreshMeta();
   });
@@ -143,9 +176,11 @@ export function Dashboard() {
   useEffect(() => {
     let t: ReturnType<typeof setTimeout> | undefined;
     const un = onClipsChanged(() => {
+      if (!windowVisibility.snapshot()) return;
       clearTimeout(t);
       t = setTimeout(refreshAll, 120);
     });
+    const unVisibility = windowVisibility.subscribe(() => clearTimeout(t));
     const a = listen("capture-changed", (c: CaptureState) => setCapture(c));
     const b = listen("open-settings", () => setModal("settings"));
     const c = listen("settings-changed", () => {
@@ -164,6 +199,7 @@ export function Dashboard() {
     return () => {
       clearTimeout(t);
       un();
+      unVisibility();
       a();
       b();
       c();
@@ -171,37 +207,26 @@ export function Dashboard() {
     };
   }, [refreshAll]);
 
-  // Flush pending deletes if the window goes away.
-  useEffect(() => {
-    const map = timers.current;
-    const flush = () => {
-      map.forEach((t, id) => {
-        clearTimeout(t);
-        void api.deleteClip(id);
-      });
-      map.clear();
-    };
-    window.addEventListener("beforeunload", flush);
-    return () => window.removeEventListener("beforeunload", flush);
-  }, []);
-
   // ---------- actions ----------
-  const copy = useEvent((id: string, plain: boolean) => {
-    api
-      .copyClip(id, plain)
-      .then(() => toast(plain ? "Copied as plain text" : "Copied to clipboard"))
-      .catch((e) => toast({ message: errorMessage(e), tone: "error" }));
+  const copy = useEvent(async (id: string, plain: boolean) => {
+    try {
+      await api.copyClip(id, plain);
+      toast(plain ? "Copied as plain text" : "Copied to clipboard");
+      return true;
+    } catch (e) {
+      toast({ message: errorMessage(e), tone: "error" });
+      return false;
+    }
   });
 
   const togglePin = useEvent((c: ClipSummary) => {
+    if (c.masked && !c.pinned) return;
     const pinned = !c.pinned;
     clips.patch(c.id, { pinned });
     api
       .setPinned(c.id, pinned)
       .then(() => {
         toast(pinned ? "Added to favorites" : "Removed from favorites");
-        refreshMeta();
-        if (view.type === "favorites") void clips.refresh();
       })
       .catch((e) => {
         clips.patch(c.id, { pinned: !pinned });
@@ -209,51 +234,40 @@ export function Dashboard() {
       });
   });
 
-  const undoDelete = useEvent((id: string) => {
-    const t = timers.current.get(id);
-    if (!t) return;
-    clearTimeout(t);
-    timers.current.delete(id);
-    const tid = undoToasts.current.get(id);
-    if (tid != null) dismiss(tid);
-    undoToasts.current.delete(id);
-    setPending((p) => {
-      const n = new Set(p);
-      n.delete(id);
-      return n;
-    });
-    setSelectedId(id);
+  const undoDelete = useEvent(async (id: string) => {
+    if (lastDeleted.current?.id === id) {
+      dismiss(lastDeleted.current.toast);
+      lastDeleted.current = null;
+    }
+    try {
+      if (await api.restoreClip(id)) {
+        setSelectedId(id);
+        toast("Restored");
+      } else toast("This clip is no longer in Trash");
+    } catch (e) {
+      toast({ message: errorMessage(e), tone: "error" });
+    }
   });
 
-  const remove = useEvent((c: ClipSummary) => {
-    const idx = visible.findIndex((x) => x.id === c.id);
-    const next = visible[idx + 1] ?? visible[idx - 1] ?? null;
-    setSelectedId(next?.id ?? null);
-    setPending((p) => new Set(p).add(c.id));
-    lastDeleted.current = c.id;
-    const t = setTimeout(() => {
-      timers.current.delete(c.id);
-      undoToasts.current.delete(c.id);
-      api
-        .deleteClip(c.id)
-        .then(() => {
-          void clips.refresh();
-          refreshMeta();
-        })
-        .catch((e) => toast({ message: errorMessage(e), tone: "error" }))
-        .finally(() =>
-          setPending((p) => {
-            const n = new Set(p);
-            n.delete(c.id);
-            return n;
-          }),
-        );
-    }, UNDO_MS);
-    timers.current.set(c.id, t);
-    undoToasts.current.set(
-      c.id,
-      toast({ message: "Moved to Trash", action: { label: "Undo", run: () => undoDelete(c.id) }, duration: UNDO_MS }),
-    );
+  // Commit before reporting success. Undo is a durable restore, so quitting
+  // while the toast is visible can no longer silently cancel the deletion.
+  const remove = useEvent(async (c: ClipSummary) => {
+    if (deleting.current.has(c.id)) return;
+    deleting.current.add(c.id);
+    selectNeighbour(c);
+    try {
+      const note = deletionNote(await api.deleteClip(c.id));
+      if (note.undo) {
+        const tid = toast({ message: note.message, action: { label: "Undo", run: () => void undoDelete(c.id) }, duration: UNDO_MS });
+        lastDeleted.current = { id: c.id, toast: tid, until: Date.now() + UNDO_MS };
+      } else {
+        toast(note.message);
+      }
+    } catch (e) {
+      toast({ message: errorMessage(e), tone: "error" });
+    } finally {
+      deleting.current.delete(c.id);
+    }
   });
 
   // ---------- trash ----------
@@ -266,10 +280,8 @@ export function Dashboard() {
     selectNeighbour(c);
     api
       .restoreClip(c.id)
-      .then(() => {
-        toast("Restored");
-        void clips.refresh();
-        refreshMeta();
+      .then((restored) => {
+        toast(restored ? "Restored" : "This clip is no longer in Trash");
       })
       .catch((e) => toast({ message: errorMessage(e), tone: "error" }));
   });
@@ -280,8 +292,6 @@ export function Dashboard() {
       .purgeClip(c.id)
       .then(() => {
         toast("Deleted forever");
-        void clips.refresh();
-        refreshMeta();
       })
       .catch((e) => toast({ message: errorMessage(e), tone: "error" }));
   });
@@ -293,8 +303,6 @@ export function Dashboard() {
       .emptyTrash()
       .then((n) => {
         toast(n === 1 ? "Deleted 1 clip forever" : `Deleted ${n} clips forever`);
-        void clips.refresh();
-        refreshMeta();
       })
       .catch((e) => toast({ message: errorMessage(e), tone: "error" }));
   });
@@ -326,14 +334,26 @@ export function Dashboard() {
   /** A clip dragged onto a collection in the sidebar. */
   const dropClip = useEvent((clipId: string, c: Collection) => {
     const clip = visible.find((x) => x.id === clipId);
-    if (clip) moveClip(clip, c, collections);
+    if (clip && !clip.masked) moveClip(clip, c, collections);
   });
 
   // ---------- keyboard ----------
   const onKey = useEvent((e: KeyboardEvent) => {
-    if (modal || collectionDialog !== undefined) return;
+    if (compactPane !== "list" && window.matchMedia("(max-width: 1023px)").matches) {
+      if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && !document.querySelector('[aria-modal="true"]')) {
+        setCompactPane("list");
+        searchRef.current?.focus();
+      }
+      return;
+    }
     const typing = isTypingTarget(e.target);
     const inSearch = e.target === searchRef.current;
+    const control = typing || (e.target instanceof Element && !!e.target.closest(
+      "button, input, select, textarea, a, [role=menu], [role=switch], [role=slider], [role=dialog]",
+    ));
+    const dialog = !!modal || collectionDialog !== undefined || !!document.querySelector('[aria-modal="true"]');
+    if (!dashboardKey(e, dialog, inSearch, control)) return;
+    const settled = !clips.loading && !clips.error && debounced === search.trim();
     const mod = e.ctrlKey || e.metaKey;
 
     if ((e.key === "/" && !typing) || (mod && e.key.toLowerCase() === "f")) {
@@ -349,18 +369,18 @@ export function Dashboard() {
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && (!typing || inSearch)) {
       e.preventDefault();
       move(e.key === "ArrowDown" ? 1 : -1);
-    } else if (e.key === "Enter" && (!typing || inSearch) && selected && !inTrash) {
+    } else if (e.key === "Enter" && (!typing || inSearch) && selected && !inTrash && settled) {
       e.preventDefault();
       copy(selected.id, e.shiftKey);
     } else if (mod && e.key.toLowerCase() === "p" && !inTrash) {
       e.preventDefault();
-      if (selected) togglePin(selected);
-    } else if (e.key === "Delete" && !typing && selected && !inTrash) {
+      if (selected && settled) togglePin(selected);
+    } else if (e.key === "Delete" && !typing && selected && !inTrash && settled) {
       e.preventDefault();
       remove(selected);
-    } else if (mod && e.key.toLowerCase() === "z" && !typing && lastDeleted.current) {
+    } else if (mod && e.key.toLowerCase() === "z" && !typing && lastDeleted.current && Date.now() < lastDeleted.current.until) {
       e.preventDefault();
-      undoDelete(lastDeleted.current);
+      void undoDelete(lastDeleted.current.id);
     } else if (e.key === "Escape") {
       if (search) setSearch("");
       else if (filtered) clearFilters();
@@ -422,16 +442,16 @@ export function Dashboard() {
   }, [dayCounts]);
 
   const pickDay = (ms: number) => {
-    setJump({ key: dayKey(ms), before: ms + DAY });
+    setJump({ start: "", end: dayKey(ms) });
     setRange("any");
     timeline.current?.scrollToTop();
   };
 
   const top = (
     <div className="px-1 pt-3">
-      <div className="flex items-stretch gap-6 rounded-xl border border-line bg-panel-2 px-4 py-3.5">
-        <Heatmap counts={dayCounts ?? new Map()} selected={jump?.key ?? null} onPick={pickDay} />
-        <div className="flex min-w-0 flex-1 flex-col justify-between gap-3 border-l border-line pl-5">
+      <div className="flex flex-wrap items-stretch gap-6 rounded-xl border border-line bg-panel-2 px-4 py-3.5">
+        <Heatmap counts={dayCounts ?? new Map()} selected={jump?.end ?? null} onPick={pickDay} />
+        <div className="flex min-w-[130px] flex-1 flex-col justify-between gap-3 border-l border-line pl-5">
           <div className="grid grid-cols-[repeat(auto-fit,minmax(104px,1fr))] gap-x-4 gap-y-3">
             <Stat label="Today" value={heat ? plural(heat.today, "clip") : "—"} />
             <Stat label="Last 16 weeks" value={heat ? plural(heat.total, "clip") : "—"} />
@@ -465,27 +485,34 @@ export function Dashboard() {
       <TitleBar
         ref={searchRef}
         search={search}
-        onSearch={setSearch}
+        option={activeOption === selected?.id && compactPane === "list" && !clips.loading && debounced === search.trim() ? activeOption : null}
+        onMenu={() => setCompactPane(compactPane === "menu" ? "list" : "menu")}
+        onSearch={(text) => { setCompactPane("list"); setSearch(text); }}
         onSearchKey={(e) => {
-          if (e.key === "Escape" && search) {
+          if (e.key === "Escape" && search && !e.nativeEvent.isComposing) {
             e.stopPropagation();
             setSearch("");
           }
         }}
       />
       <div className="flex min-h-0 flex-1">
+        <div className={compactPane === "menu" ? "shrink-0 max-lg:w-full" : "hidden shrink-0 lg:block"}>
         <Sidebar
           view={view}
           onView={(v) => {
+            if (v.type === "recent" || v.type === "trash") {
+              setRange("any");
+              setJump(null);
+            }
             setView(v);
+            setCompactPane("list");
             timeline.current?.scrollToTop();
           }}
           stats={stats}
-          apps={apps}
           app={app}
-          onApp={setApp}
+          onApp={(value) => { setApp(value); setCompactPane("list"); }}
           device={device}
-          onDevice={setDevice}
+          onDevice={(value) => { setDevice(value); setCompactPane("list"); }}
           capture={capture}
           onToggleCapture={() => void (capture.paused ? api.resumeCapture() : api.pauseCapture(null))}
           onSettings={() => setModal("settings")}
@@ -495,11 +522,12 @@ export function Dashboard() {
           onDropClip={dropClip}
         />
 
-        <main className="flex min-w-0 flex-1 overflow-hidden rounded-tl-[14px] border-t border-l border-line bg-panel shadow-card">
+        </div>
+        <main className={`min-w-0 flex-1 overflow-hidden rounded-tl-[14px] border-t border-l border-line bg-panel shadow-card ${compactPane === "menu" ? "hidden lg:flex" : "flex"}`}>
           {/* Timeline column */}
-          <section className="flex min-w-0 flex-1 flex-col">
-            <div className="flex items-center gap-3 px-6 pt-4 pb-2">
-              <div className="min-w-0 flex-1">
+          <section className={`min-w-0 flex-1 flex-col ${compactPane === "preview" ? "hidden lg:flex" : "flex"}`}>
+            <div className="flex flex-wrap items-center gap-2 px-4 pt-3 pb-2">
+              <div className="min-w-28 flex-1">
                 <div className="flex items-baseline gap-2">
                   {collection && (
                     <span className="grid h-5 w-5 shrink-0 place-items-center self-center">
@@ -535,7 +563,19 @@ export function Dashboard() {
                     Empty trash
                   </Button>
                 ))}
+              {queue.length > 0 && (
+                <Button size="sm" onClick={() => setReviewQueue(true)}>Paste queue · {queue.length}</Button>
+              )}
+              <Button size="sm" icon={PanelRight} className="lg:hidden" disabled={!selected}
+                onClick={() => setCompactPane("preview")}>Preview</Button>
               {showRange && (
+                <DateFilterButton value={jump} onChange={(next) => {
+                  setJump(next);
+                  setRange("any");
+                  timeline.current?.scrollToTop();
+                }} />
+              )}
+              {showRange && !jump && (
               <Segmented<Range>
                 size="sm"
                 value={range}
@@ -552,7 +592,7 @@ export function Dashboard() {
               />
               )}
             </div>
-            {(app || device || jump || debounced) && (
+            {(app || device || debounced) && (
               <div className="anim-drop flex flex-wrap items-center gap-1.5 px-6 pb-2">
                 {debounced && <Chip active onRemove={() => setSearch("")}>“{debounced}”</Chip>}
                 {app && (
@@ -565,11 +605,6 @@ export function Dashboard() {
                     {deviceInfo(device).name}
                   </Chip>
                 )}
-                {jump && (
-                  <Chip active icon={CalendarDays} onRemove={() => setJump(null)}>
-                    {format(new Date(jump.key + "T00:00"), "MMM d")} and earlier
-                  </Chip>
-                )}
                 <button onClick={clearFilters} className="ml-1 text-[12px] font-medium text-fg-3 hover:text-fg">
                   Clear all
                 </button>
@@ -579,7 +614,10 @@ export function Dashboard() {
               <div className="mx-6 mb-2 flex items-start gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--danger)_30%,transparent)] bg-[color-mix(in_oklab,var(--danger)_7%,transparent)] px-3.5 py-2.5 text-[12.5px] text-fg-2">
                 <AlertTriangle size={15} className="mt-0.5 shrink-0 text-danger" />
                 <span>
-                  <span className="font-medium text-fg">The clip store couldn't be opened.</span> {backendError}
+                  {backendError === "Clipboard watcher stopped" ? <>
+                    Capture stopped. Your saved clips are still available.{" "}
+                    <button className="underline" onClick={() => void api.retryWatcher().catch((e) => toast({ message: errorMessage(e), tone: "error" }))}>Retry capture</button>
+                  </> : <><span className="font-medium text-fg">The clip store couldn't be opened.</span> {backendError}</>}
                 </span>
               </div>
             )}
@@ -595,12 +633,21 @@ export function Dashboard() {
                 </Button>
               </div>
             )}
+            {clips.error && !backendError && (
+              <div role="alert" className="mx-6 mb-2 flex items-center justify-between gap-3 text-sm text-danger">
+                {clips.error}
+                <Button size="sm" onClick={() => void clips.refresh()}>Retry</Button>
+              </div>
+            )}
             <UpdateNotices />
             <div className="min-h-0 flex-1 px-3">
               <Timeline
                 ref={timeline}
+                onActiveOption={setActiveOption}
+                queue={queue}
+                onToggleQueue={toggleQueue}
                 items={visible}
-                loading={clips.loading}
+                loading={!shown || clips.loading || !!clips.error}
                 hasMore={clips.hasMore}
                 filtered={filtered}
                 shortcut={pickerKey}
@@ -622,7 +669,10 @@ export function Dashboard() {
           </section>
 
           {/* Preview column */}
-          <aside className="w-[400px] shrink-0 border-l border-line bg-panel xl:w-[440px]">
+          <aside className={`w-full shrink-0 flex-col border-l border-line bg-panel lg:w-[340px] xl:w-[400px] 2xl:w-[440px] ${compactPane === "preview" ? "flex" : "hidden lg:flex"}`}>
+            <Button variant="ghost" icon={ArrowLeft} className="m-1 shrink-0 self-start lg:hidden"
+              onClick={() => setCompactPane("list")}>Back to results</Button>
+            <div className="min-h-0 flex-1">
             <Preview
               summary={selected}
               trash={inTrash}
@@ -633,11 +683,15 @@ export function Dashboard() {
               onPurge={purge}
               toast={(m) => toast(m)}
             />
+            </div>
           </aside>
         </main>
       </div>
 
       <Welcome />
+      {reviewQueue && queue.length > 0 && (
+        <QueueDialog ids={queue} onChange={setQueue} shortcut={pickerKey} onClose={() => setReviewQueue(false)} />
+      )}
       {modal === "settings" && <SettingsDialog onClose={() => setModal(null)} />}
       {modal === "shortcuts" && <ShortcutsSheet onClose={() => setModal(null)} />}
       {collectionDialog !== undefined && (
@@ -655,52 +709,6 @@ export function Dashboard() {
       <Toasts />
     </div>
   );
-}
-
-const TRASH_PAGE = 80;
-
-/** The trash list, shaped like `useClips` so the timeline can show it. */
-function useTrash(enabled: boolean) {
-  const [items, setItems] = useState<ClipSummary[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [hasMore, setHasMore] = useState(false);
-  const gen = useRef(0);
-
-  const refresh = useCallback(async () => {
-    if (!enabled) return;
-    const g = ++gen.current;
-    setLoading(true);
-    try {
-      const rows = await api.listTrash(TRASH_PAGE, null);
-      if (g !== gen.current) return;
-      setItems(rows);
-      setHasMore(rows.length === TRASH_PAGE);
-    } catch {
-      if (g === gen.current) setItems([]);
-    } finally {
-      if (g === gen.current) setLoading(false);
-    }
-  }, [enabled]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const loadMore = useCallback(async () => {
-    const last = items[items.length - 1];
-    if (!enabled || !hasMore || !last?.deleted_at) return;
-    const g = gen.current;
-    const rows = await api.listTrash(TRASH_PAGE, last.deleted_at).catch(() => [] as ClipSummary[]);
-    if (g !== gen.current) return;
-    setItems((prev) => [...prev, ...rows.filter((r) => !prev.some((x) => x.id === r.id))]);
-    setHasMore(rows.length === TRASH_PAGE);
-  }, [enabled, hasMore, items]);
-
-  const patch = useCallback((id: string, change: Partial<ClipSummary>) => {
-    setItems((prev) => prev.map((c) => (c.id === id ? { ...c, ...change } : c)));
-  }, []);
-
-  return { items, loading, hasMore, refresh, loadMore, patch };
 }
 
 function CollectionEmpty({ name }: { name: string }) {

@@ -70,13 +70,19 @@ fn on_tray(tray: &TrayIcon, event: TrayIconEvent) {
 fn on_menu(app: &AppHandle, event: MenuEvent) {
     let id = event.id().as_ref();
     let state = app.state::<AppState>();
+    let change_pause = |p| {
+        if let Err(error) = commands::pause(app, p) {
+            tracing::warn!("Could not change pause: {error}");
+            windows::show_dashboard(app);
+        }
+    };
     match id {
         "open" => windows::show_dashboard(app),
         "picker" => windows::toggle_picker(app, PickerMode::Center, None),
-        "pause:15" => commands::pause(app, Pause::Until(clipd_core::now_millis() + 15 * 60_000)),
-        "pause:60" => commands::pause(app, Pause::Until(clipd_core::now_millis() + 60 * 60_000)),
-        "pause:forever" => commands::pause(app, Pause::Indefinite),
-        "resume" => commands::pause(app, Pause::Off),
+        "pause:15" => change_pause(Pause::Until(clipd_core::now_millis() + 15 * 60_000)),
+        "pause:60" => change_pause(Pause::Until(clipd_core::now_millis() + 60 * 60_000)),
+        "pause:forever" => change_pause(Pause::Indefinite),
+        "resume" => change_pause(Pause::Off),
         "autostart" => {
             let al = app.autolaunch();
             let on = al.is_enabled().unwrap_or(false);
@@ -115,7 +121,10 @@ pub fn refresh(app: &AppHandle) {
     if let Ok(menu) = build_menu(app) {
         let _ = tray.set_menu(Some(menu));
     }
-    let tip = if paused {
+    let stopped = commands::backend_status(app.clone()).is_some();
+    let tip = if stopped {
+        "ClipTrail — capture unavailable".to_string()
+    } else if paused {
         "ClipTrail — capture paused".to_string()
     } else {
         match clips_today(app) {
@@ -125,7 +134,7 @@ pub fn refresh(app: &AppHandle) {
         }
     };
     let _ = tray.set_tooltip(Some(&tip));
-    if let Ok(img) = Image::from_bytes(if paused { ICON_PAUSED } else { ICON }) {
+    if let Ok(img) = Image::from_bytes(if paused || stopped { ICON_PAUSED } else { ICON }) {
         let _ = tray.set_icon(Some(img));
     }
 }

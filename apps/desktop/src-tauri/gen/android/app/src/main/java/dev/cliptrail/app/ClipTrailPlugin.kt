@@ -19,7 +19,6 @@ import android.webkit.MimeTypeMap
 import android.provider.Settings
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
-import androidx.core.content.FileProvider
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -30,7 +29,6 @@ import app.tauri.plugin.Plugin
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanIntentResult
 import com.journeyapps.barcodescanner.ScanOptions
-import java.io.File
 
 @InvokeArg
 class EnabledArgs {
@@ -56,6 +54,7 @@ class SaveArgs {
 
 @InvokeArg
 class UriArgs {
+    var name: String = "file"
     var uri: String = ""
     var path: String = ""
     var mime: String = ""
@@ -63,6 +62,7 @@ class UriArgs {
 
 @InvokeArg
 class WriteArgs {
+    var name: String = "image.png"
     var text: String? = null
     var html: String? = null
     var imagePath: String? = null
@@ -92,6 +92,7 @@ class ClipTrailPlugin(private val activity: Activity) : Plugin(activity) {
     private fun statusObject(): JSObject {
         val ctx = activity
         return JSObject().apply {
+            put("captureOnOpen", Prefs.captureOnOpen(ctx))
             put("keepAlive", Prefs.keepAlive(ctx))
             put("notificationsAllowed", notificationsAllowed())
             put("batteryUnrestricted", batteryUnrestricted())
@@ -108,6 +109,13 @@ class ClipTrailPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun status(invoke: Invoke) {
         invoke.resolve(statusObject())
+    }
+
+    @Command
+    fun setCaptureOnOpen(invoke: Invoke) {
+        val args = invoke.parseArgs(EnabledArgs::class.java)
+        if (Prefs.setCaptureOnOpen(activity, args.enabled)) invoke.resolve(statusObject())
+        else invoke.reject("Cannot save clipboard preference")
     }
 
     @Command
@@ -192,7 +200,7 @@ class ClipTrailPlugin(private val activity: Activity) : Plugin(activity) {
             val path = args.imagePath
             val clip = when {
                 path != null -> {
-                    val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", File(path))
+                    val uri = PrivateProvider.issue(activity, path, args.name, true)
                     ClipData.newUri(activity.contentResolver, "Image", uri)
                 }
                 args.html != null -> ClipData.newHtmlText("ClipTrail", args.text ?: "", args.html)
@@ -202,6 +210,7 @@ class ClipTrailPlugin(private val activity: Activity) : Plugin(activity) {
                 clip.description.extras = PersistableBundle().apply { putBoolean(ClipReader.EXTRA_IS_SENSITIVE, true) }
             }
             cm.setPrimaryClip(clip)
+            if (path == null) PrivateProvider.clearClipboard()
             CaptureEngine.noteOwnClip(activity)
             invoke.resolve()
         } catch (e: Exception) {
@@ -233,7 +242,7 @@ class ClipTrailPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(SaveArgs::class.java)
         Thread {
             try {
-                val src = File(args.path)
+                val src = NativeCore.privateBytes(args.path) ?: error("File unavailable")
                 val mime = java.net.URLConnection.guessContentTypeFromName(args.name) ?: "image/png"
                 val resolver = activity.contentResolver
                 val values = ContentValues().apply {
@@ -244,7 +253,7 @@ class ClipTrailPlugin(private val activity: Activity) : Plugin(activity) {
                 }
                 val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                     ?: throw IllegalStateException("no MediaStore entry")
-                resolver.openOutputStream(uri)?.use { out -> src.inputStream().use { it.copyTo(out) } }
+                resolver.openOutputStream(uri)?.use { out -> out.write(src) }
                     ?: throw IllegalStateException("no output stream")
                 values.clear()
                 values.put(MediaStore.Images.Media.IS_PENDING, 0)
@@ -270,7 +279,7 @@ class ClipTrailPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(SaveArgs::class.java)
         Thread {
             try {
-                val src = File(args.path)
+                val src = NativeCore.privateBytes(args.path) ?: error("File unavailable")
                 val mime = mimeFor(args.name)
                 val resolver = activity.contentResolver
                 val values = ContentValues().apply {
@@ -281,12 +290,12 @@ class ClipTrailPlugin(private val activity: Activity) : Plugin(activity) {
                 }
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: throw IllegalStateException("no MediaStore entry")
-                resolver.openOutputStream(uri)?.use { out -> src.inputStream().use { it.copyTo(out) } }
+                resolver.openOutputStream(uri)?.use { out -> out.write(src) }
                     ?: throw IllegalStateException("no output stream")
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
-                invoke.resolve(JSObject().put("uri", uri.toString()).put("mime", mime).put("size", src.length()))
+                invoke.resolve(JSObject().put("uri", uri.toString()).put("mime", mime).put("size", src.size))
             } catch (e: Exception) {
                 invoke.reject("Couldn't save to the phone: ${e.javaClass.simpleName}")
             }
@@ -305,10 +314,10 @@ class ClipTrailPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject().put("exists", exists))
     }
 
-    /** An imported file's content:// URI: its private copy through the FileProvider, or a saved URI. */
+    /** An imported file's content:// URI: its private copy through a temporary read grant, or a saved URI. */
     private fun importedUri(args: UriArgs): Uri =
         if (args.path.isNotEmpty()) {
-            FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", File(args.path))
+            PrivateProvider.issue(activity, args.path, args.name, false)
         } else {
             Uri.parse(args.uri)
         }

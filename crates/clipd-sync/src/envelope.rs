@@ -14,6 +14,29 @@ pub const ENVELOPE_VERSION: u8 = 1;
 /// core; HTML can add the same again; thumbnails are small).
 pub const MAX_EVENT_BYTES: usize = 6 * 1024 * 1024;
 
+/// Keep both catch-up pages and outgoing batches comfortably under the
+/// 64 MiB HTTP body limit, including base64 and outer JSON framing. A
+/// single maximum-sized event fits even after encoding.
+pub const PAGE_BYTES: usize = 12 * 1024 * 1024;
+
+/// Limit memory while iterating SQLite rows, before buffering an HTTP
+/// response. Always take the first row to guarantee forward progress.
+pub fn bounded_page<E>(
+    rows: impl IntoIterator<Item = Result<SeqEnvelope, E>>,
+) -> Result<Vec<SeqEnvelope>, E> {
+    let mut page = Vec::new();
+    let mut bytes = 0;
+    for row in rows {
+        let row = row?;
+        bytes += row.env.ct.len() + 1024;
+        if !page.is_empty() && bytes > PAGE_BYTES {
+            break;
+        }
+        page.push(row);
+    }
+    Ok(page)
+}
+
 /// What the hub stores and relays.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Envelope {
@@ -148,6 +171,15 @@ pub struct ImageRef {
 }
 
 impl Event {
+    pub(crate) fn revision(&self) -> Millis {
+        match self {
+            Event::ClipAdded(c) => c.last_seen_at,
+            Event::ClipUpdated { at, .. } | Event::ClipDeleted { at, .. } => *at,
+            Event::CollectionUpdated(c) => c.at,
+            Event::SpaceConfig(c) => c.at,
+        }
+    }
+
     pub fn kind_name(&self) -> &'static str {
         match self {
             Event::ClipAdded(_) => "ClipAdded",
@@ -276,6 +308,13 @@ impl Envelope {
         let event: Event =
             serde_json::from_slice(&plaintext).map_err(|_| EnvelopeError::Payload)?;
         event.hash()?;
+        if matches!(&event, Event::ClipAdded(c) if c.origin.len() > 64) {
+            return Err(EnvelopeError::Shape("origin"));
+        }
+        if matches!(&event, Event::CollectionUpdated(c) if !c.deleted && clipd_core::collections::clean_name(&c.name).is_err())
+        {
+            return Err(EnvelopeError::Shape("collection name"));
+        }
         Ok(event)
     }
 }

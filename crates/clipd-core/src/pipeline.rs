@@ -73,6 +73,8 @@ pub struct PipelineConfig {
     /// Lowercased executable names whose copies are never stored
     /// (password managers by default).
     pub excluded_apps: Vec<String>,
+    /// Restrict new captures and repeats to this profile, even after turning this off.
+    pub device_only: bool,
     /// How long sensitive clips live before pruning (ms).
     pub sensitive_ttl_ms: Millis,
     /// Texts longer than this (bytes) are skipped.
@@ -90,6 +92,7 @@ impl PipelineConfig {
         Ok(PipelineConfig {
             device_id: load_or_create_device_id(&data_dir)?,
             data_dir,
+            device_only: false,
             excluded_apps: DEFAULT_EXCLUDED_APPS
                 .iter()
                 .map(|s| (*s).to_owned())
@@ -170,7 +173,8 @@ fn clear_preview(conn: &Connection, keep_pinned: bool, scope: ClearScope) -> Res
     // Bind the confirmation to the actual selection, including repeat copies.
     // Counting alone misses a pin and unpin, or a deletion followed by an add.
     let mut stmt = conn.prepare(
-        "SELECT id, last_seen_at, copy_count, pinned, collection_id IS NOT NULL, masked
+        "SELECT id, last_seen_at, copy_count, pinned, collection_id IS NOT NULL,
+         masked OR content_hash IN (SELECT content_hash FROM device_only)
          FROM clips ORDER BY pk",
     )?;
     let mut rows = stmt.query([])?;
@@ -250,6 +254,37 @@ impl Pipeline {
                 .excluded_apps
                 .iter()
                 .any(|pat| wildcard_match(&pat.to_lowercase(), &name))
+    }
+
+    /// Preserve a local restriction when a clipboard action produces a
+    /// different dedup hash (formatting, path conversion, joined copies).
+    pub fn protect_derived_text<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a str>,
+        text: &str,
+    ) -> Result<()> {
+        for id in ids {
+            let hash = self
+                .store
+                .content_hash(id)?
+                .context("Missing source clip")?;
+            if self.config.device_only || self.store.is_device_only(&hash)? {
+                let mark = |value: &str| {
+                    self.store.restrict_to_device(&hash_parts(
+                        b"text",
+                        &[normalize_text(value).as_bytes()],
+                    ))
+                };
+                mark(text)?;
+                if classify_text(text).kind == Kind::Link
+                    && let Ok(clean) = crate::apply_transform(crate::Transform::CleanUrl, text)
+                {
+                    mark(&clean)?;
+                }
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub fn ingest(&self, raw: RawClip) -> Result<IngestOutcome> {
@@ -388,6 +423,9 @@ impl Pipeline {
             b"image",
             &[&width.to_le_bytes(), &height.to_le_bytes(), &rgba],
         );
+        if self.config.device_only {
+            self.store.restrict_to_device(&content_hash)?;
+        }
         // Cheap path for repeats: skip PNG encoding entirely — unless the
         // stored clip was kept thumbnail-only under a lower cap and now
         // fits, in which case we restore the full copy.
@@ -511,6 +549,9 @@ impl Pipeline {
 
     fn persist(&self, clip: NewClip) -> Result<IngestOutcome> {
         let kind = clip.kind;
+        if self.config.device_only && !clip.masked && clip.kind != Kind::Image {
+            self.store.restrict_to_device(&clip.content_hash)?;
+        }
         let (id, inserted) = self.store.upsert(clip)?;
         Ok(if inserted {
             IngestOutcome::Stored { id, kind }
@@ -788,6 +829,26 @@ mod tests {
             },
             Some("snippingtool.exe"),
         )
+    }
+
+    #[test]
+    fn joined_text_inherits_device_only_after_mode_is_disabled() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        let ordinary = stored_id(p.ingest(text("public fixture")).unwrap());
+        let mut cfg = p.config().clone();
+        cfg.device_only = true;
+        let private = Pipeline::open(cfg).unwrap();
+        let id = stored_id(private.ingest(text("private fixture")).unwrap());
+        p.protect_derived_text(
+            [ordinary.as_str(), id.as_str()],
+            "public fixture\nprivate fixture",
+        )
+        .unwrap();
+        let joined = stored_id(p.ingest(text("public fixture\r\nprivate fixture")).unwrap());
+        let hash = p.store().content_hash(&joined).unwrap().unwrap();
+        assert!(p.store().is_device_only(&hash).unwrap());
+        assert_eq!(p.store().live_sync_hashes(None).unwrap().len(), 1);
     }
 
     fn stored_id(o: IngestOutcome) -> String {

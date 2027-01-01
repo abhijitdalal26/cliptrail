@@ -45,7 +45,7 @@ use tokio::task::JoinHandle;
 use crate::auth::{AuthHeader, MAX_SKEW_MS};
 use crate::crypto::aad;
 use crate::db::DeviceRow;
-use crate::engine::{Engine, FileFetchError, JOURNAL_BATCH, SyncNotice, valid_blob_id};
+use crate::engine::{Engine, FileFetchError, SyncNotice, valid_blob_id};
 use crate::envelope::SeqEnvelope;
 use crate::keystore::KeyStore;
 use crate::pairing::{PairError, PairOffers, PairRequest};
@@ -95,7 +95,7 @@ impl HubConfig {
 
 #[derive(Clone, Debug)]
 enum HubMsg {
-    Event(SeqEnvelope),
+    Event(i64),
     Revoked(String),
 }
 
@@ -146,6 +146,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A pairing QR to show.
 #[derive(Debug, Clone, Serialize)]
 pub struct OfferView {
+    /// Current unique eligible clips, excluding pin and collection events.
+    pub history_count: Option<usize>,
     pub uri: String,
     pub expires_at: Millis,
     pub hosts: Vec<String>,
@@ -250,7 +252,7 @@ pub async fn start(cfg: HubConfig) -> Result<HubHandle> {
         keystore,
         hub.notices.clone(),
         Arc::new(move |env| {
-            let _ = publish_tx.send(HubMsg::Event(env));
+            let _ = publish_tx.send(HubMsg::Event(env.seq));
         }),
     );
     let waker = relays.waker();
@@ -269,11 +271,6 @@ pub async fn start(cfg: HubConfig) -> Result<HubHandle> {
             }
         }
     });
-
-    // Clips of a phone that was paired again show under its current id.
-    if let Err(e) = hub.engine.merge_replaced_devices() {
-        tracing::warn!("merging re-paired devices: {e:#}");
-    }
 
     let mut tasks = vec![server, pump, forward];
     if let Some(sock) = discovery {
@@ -308,6 +305,40 @@ impl HubHandle {
         &self.hub.engine.space.space_id
     }
 
+    /// Preview only hashes. The enrollment transaction rechecks eligibility
+    /// at acceptance since captures and local clears can happen while scanning.
+    fn history_count(&self) -> Result<usize> {
+        let e = &self.hub.engine;
+        if crate::manual_space(self.space_id()) {
+            return Ok(0);
+        }
+        let _guard = lock(&e.transition);
+        let mut tags = e.db.shareable_tags()?;
+        let mut cursor = e.db.get_i64("journal_cursor")?;
+        let end = e.pipeline.store().journal_head()?;
+        while cursor < end {
+            let entries = e
+                .pipeline
+                .store()
+                .journal_since(cursor, crate::engine::JOURNAL_BATCH)?;
+            if entries.is_empty() {
+                break;
+            }
+            for entry in entries {
+                cursor = entry.seq;
+                if cursor <= end && matches!(entry.op, clipd_core::JournalOp::Upsert) {
+                    tags.insert(e.keys.hash_tag(&entry.content_hash));
+                }
+            }
+        }
+        Ok(e.pipeline
+            .store()
+            .live_sync_hashes(None)?
+            .iter()
+            .filter(|h| tags.contains(&e.keys.hash_tag(h)))
+            .count())
+    }
+
     /// Make a new one-time pairing QR (valid 10 minutes).
     pub fn create_offer(&self) -> OfferView {
         let now = now_millis();
@@ -317,6 +348,7 @@ impl HubHandle {
         uri.manual = crate::manual_space(self.space_id());
         let text = uri.to_uri();
         OfferView {
+            history_count: self.history_count().ok(),
             svg: qr_svg(&text),
             uri: text,
             expires_at: now + crate::pairing::OFFER_TTL_MS,
@@ -360,6 +392,10 @@ impl HubHandle {
             .content_hash(clip_id)?
             .context("clip no longer exists")?;
         let now = now_millis();
+        anyhow::ensure!(
+            !source.store().is_device_only(&hash)?,
+            "This clip is restricted to this device"
+        );
         let event = Event::ClipAdded(Box::new(ClipAdded {
             hash: crate::crypto::b64(&hash),
             kind: clip.summary.kind,
@@ -377,7 +413,7 @@ impl HubHandle {
         if let Some(env) =
             crate::hub_append(engine, &crate::engine::LocalEvent { event, blob: None })?
         {
-            let _ = self.hub.tx.send(HubMsg::Event(env));
+            let _ = self.hub.tx.send(HubMsg::Event(env.seq));
         }
         Ok(())
     }
@@ -391,9 +427,6 @@ impl HubHandle {
     pub fn revoke(&self, device_id: &str) -> Result<bool> {
         let ok = self.hub.engine.db.revoke_device(device_id, now_millis())?;
         if ok {
-            if self.hub.engine.merge_replaced_devices()? > 0 {
-                let _ = self.hub.notices.send(SyncNotice::ClipsChanged { count: 0 });
-            }
             // The bridge also deletes its key on relays and rotates the
             // space enroll key.
             self.relays.wake();
@@ -448,7 +481,7 @@ impl HubHandle {
             pending_images: e.db.pending_blob_count()?,
             last_seq: head,
             head_seq: head,
-            last_error: None,
+            last_error: self.hub.engine.db.get("transfer_warning")?,
             keystore: String::new(),
             relays: self.relays.views(),
         })
@@ -552,6 +585,7 @@ async fn pump_local(hub: &Arc<Hub>) {
     loop {
         let engine = hub.engine.clone();
         let res = tokio::task::spawn_blocking(move || -> Result<(Vec<SeqEnvelope>, usize)> {
+            let _guard = lock(&engine.transition);
             let (events, cursor) = engine.collect_local()?;
             let n = events.len();
             let mut out = Vec::new();
@@ -566,11 +600,10 @@ async fn pump_local(hub: &Arc<Hub>) {
         .await;
         match res {
             Ok(Ok((envs, n))) => {
-                for e in envs {
-                    tracing::debug!(seq = e.seq, event = %e.env.event_id, "published local event");
-                    let _ = hub.tx.send(HubMsg::Event(e));
+                if let Some(e) = envs.last() {
+                    let _ = hub.tx.send(HubMsg::Event(e.seq));
                 }
-                if n < JOURNAL_BATCH as usize {
+                if n == 0 {
                     return;
                 }
             }
@@ -730,6 +763,12 @@ async fn pair(
 ) -> Result<Response, ApiError> {
     let req: PairRequest = serde_json::from_slice(&body)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "malformed pairing request".into()))?;
+    tokio::task::spawn_blocking(move || complete_pair(hub, peer, req))
+        .await
+        .map_err(|_| anyhow::anyhow!("pairing task failed"))?
+}
+
+fn complete_pair(hub: Arc<Hub>, peer: SocketAddr, req: PairRequest) -> Result<Response, ApiError> {
     let e = &hub.engine;
     let mut offers = lock(&hub.offers);
     if crate::manual_space(&e.space.space_id)
@@ -784,7 +823,17 @@ async fn pair(
         .wrap
         .seal_packed(&token_aad(&dev.device_id), dev.token.as_bytes())
         .map_err(|_| anyhow::anyhow!("seal device token"))?;
-    e.db.upsert_device(
+    // The local pump holds this same lock from collection through log
+    // commit. It can't append a pre-clear batch after this snapshot.
+    let _guard = lock(&e.transition);
+    let live_tags = e
+        .pipeline
+        .store()
+        .live_sync_hashes(None)?
+        .into_iter()
+        .map(|h| e.keys.hash_tag(&h))
+        .collect();
+    e.db.enroll_device(
         &DeviceRow {
             id: dev.device_id.clone(),
             name: dev.name.clone(),
@@ -794,13 +843,10 @@ async fn pair(
             last_seen: Some(now),
             is_self: false,
         },
-        Some(&sealed),
+        &sealed,
+        &live_tags,
     )?;
     tracing::info!(device = %dev.device_id, platform = %dev.platform, "device paired");
-    retire_replaced(&hub, &dev.device_id, &dev.name, &dev.platform);
-    if e.merge_replaced_devices().unwrap_or(0) > 0 {
-        let _ = hub.notices.send(SyncNotice::ClipsChanged { count: 0 });
-    }
     let _ = hub.notices.send(SyncNotice::Paired {
         device_id: dev.device_id,
         name: dev.name,
@@ -809,35 +855,6 @@ async fn pair(
     });
     let _ = hub.notices.send(SyncNotice::StatusChanged);
     Ok(axum::Json(resp).into_response())
-}
-
-/// A phone that reinstalled ClipTrail (or unpaired and paired again) comes
-/// back with a new device id. Revoke its old entries, same name and
-/// platform, so it isn't listed twice. A device that's connected right now
-/// is a different one and stays.
-fn retire_replaced(hub: &Hub, new_id: &str, name: &str, platform: &str) {
-    let Ok(devices) = hub.engine.db.devices() else {
-        return;
-    };
-    let online = lock(&hub.online).clone();
-    for d in devices {
-        let stale = !d.is_self
-            && d.id != new_id
-            && d.revoked_at.is_none()
-            && d.name == name
-            && d.platform == platform
-            && online.get(&d.id).is_none_or(|n| *n == 0);
-        if stale
-            && hub
-                .engine
-                .db
-                .revoke_device(&d.id, now_millis())
-                .unwrap_or(false)
-        {
-            let _ = hub.tx.send(HubMsg::Revoked(d.id.clone()));
-            tracing::info!(device = %d.id, "replaced by a new pairing; revoked");
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -854,12 +871,17 @@ async fn get_events(
     headers: HeaderMap,
     Query(q): Query<SinceQuery>,
 ) -> Result<axum::Json<EventsPage>, ApiError> {
-    authenticate(&hub, &method, &uri, &headers, b"")?;
+    let device = authenticate(&hub, &method, &uri, &headers, b"")?;
     let limit = q.limit.unwrap_or(200).clamp(1, MAX_PAGE);
-    Ok(axum::Json(EventsPage {
-        events: hub.engine.db.envelopes_since(q.since, limit)?,
-        head_seq: hub.engine.db.head_seq()?,
-    }))
+    let events = tokio::task::spawn_blocking(move || -> Result<EventsPage> {
+        Ok(EventsPage {
+            events: hub.engine.shared_page(Some(&device), q.since, limit)?,
+            head_seq: hub.engine.db.head_seq()?,
+        })
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("reading the history page failed"))??;
+    Ok(axum::Json(events))
 }
 
 async fn post_events(
@@ -880,6 +902,7 @@ async fn post_events(
     }
     let engine = hub.engine.clone();
     let (resp, fresh, changed, metas) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let _guard = lock(&engine.transition);
         let mut accepted = Vec::new();
         let mut rejected = Vec::new();
         let mut fresh = Vec::new();
@@ -903,31 +926,20 @@ async fn post_events(
                     continue;
                 }
             };
-            let hash = event.hash()?;
-            let (seq, new) = engine.db.append_envelope(
-                &env,
-                &engine.keys.hash_tag(&hash),
-                event.kind_name(),
-                now_millis(),
-            )?;
-            if new {
-                match engine.apply_event(&event, &env.device_id) {
-                    Ok(applied) => {
-                        if applied.changed {
-                            changed += 1;
-                        }
-                        metas.push(SyncNotice::Event {
-                            seq,
-                            kind: event.kind_name().to_owned(),
-                            device_id: env.device_id.clone(),
-                            event_id: env.event_id.clone(),
-                            applied: applied.changed,
-                        });
-                        if let Some((blob_id, h)) = applied.blob {
-                            attach_uploaded_blob(&engine, &blob_id, &h);
-                        }
-                    }
-                    Err(err) => tracing::warn!(event = %env.event_id, "hub couldn't apply event: {err:#}"),
+            if engine.db.queue_incoming(&env)? {
+                let (seq, applied) = engine.publish_incoming(&env,&event)?;
+                if applied.changed {
+                    changed += 1;
+                }
+                metas.push(SyncNotice::Event {
+                    seq,
+                    kind:event.kind_name().to_owned(),
+                    device_id:env.device_id.clone(),
+                    event_id:env.event_id.clone(),
+                    applied:applied.changed,
+                });
+                if let Some((blob_id,h))=applied.blob {
+                    attach_uploaded_blob(&engine, &blob_id, &h);
                 }
                 tracing::debug!(seq, kind = event.kind_name(), from = %env.device_id, "event received");
                 fresh.push(SeqEnvelope {
@@ -950,8 +962,8 @@ async fn post_events(
     })
     .await
     .map_err(|_| anyhow::anyhow!("events task failed"))??;
-    for e in fresh {
-        let _ = hub.tx.send(HubMsg::Event(e));
+    if let Some(e) = fresh.last() {
+        let _ = hub.tx.send(HubMsg::Event(e.seq));
     }
     for m in metas {
         let _ = hub.notices.send(m);
@@ -1107,13 +1119,16 @@ async fn get_blob(
     }
     let engine = hub.engine.clone();
     let bytes = tokio::task::spawn_blocking(move || -> Result<Option<Vec<u8>>> {
+        let Some(hash) = engine.db.blob_hash(&blob_id)? else {
+            return Ok(None);
+        };
+        if engine.pipeline.store().is_device_only(&hash)? {
+            return Ok(None);
+        }
         if let Ok(b) = std::fs::read(engine.blob_dir().join(&blob_id)) {
             return Ok(Some(b));
         }
-        match engine.db.blob_hash(&blob_id)? {
-            Some(h) => engine.seal_blob(&blob_id, &h),
-            None => Ok(None),
-        }
+        engine.seal_blob(&blob_id, &hash)
     })
     .await
     .map_err(|_| anyhow::anyhow!("blob task failed"))??;
@@ -1223,14 +1238,17 @@ fn frame(ev: &SeqEnvelope) -> Message {
     Message::Text(json.into())
 }
 
-async fn send_backlog(hub: &Hub, socket: &mut WebSocket, last: &mut i64) -> bool {
+async fn send_backlog(hub: &Hub, device: &str, socket: &mut WebSocket, last: &mut i64) -> bool {
     loop {
-        let page = match hub.engine.db.envelopes_since(*last, 200) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!("stream backlog: {e:#}");
-                return false;
-            }
+        let (engine, id, since) = (hub.engine.clone(), device.to_owned(), *last);
+        let page = match tokio::task::spawn_blocking(move || {
+            anyhow::ensure!(!engine.db.is_revoked(&id)?, "device revoked");
+            engine.shared_page(Some(&id), since, 200)
+        })
+        .await
+        {
+            Ok(Ok(p)) => p,
+            _ => return false,
         };
         if page.is_empty() {
             return true;
@@ -1255,16 +1273,15 @@ async fn ws_session(hub: Arc<Hub>, device: String, since: i64, mut socket: WebSo
     let mut stop = hub.stop.clone();
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut check = tokio::time::interval(REVOKE_CHECK_EVERY);
-    if send_backlog(&hub, &mut socket, &mut last).await {
+    if send_backlog(&hub, &device, &mut socket, &mut last).await {
         loop {
             tokio::select! {
                 msg = rx.recv() => match msg {
-                    Ok(HubMsg::Event(ev)) => {
-                        if ev.seq > last {
-                            if socket.send(frame(&ev)).await.is_err() {
-                                break;
-                            }
-                            last = ev.seq;
+                    Ok(HubMsg::Event(seq)) => {
+                        // Notifications can race. Always read durable rows in
+                        // sequence order using this device's enrollment scope.
+                        if seq > last && !send_backlog(&hub, &device, &mut socket, &mut last).await {
+                            break;
                         }
                     }
                     Ok(HubMsg::Revoked(id)) if id == device => {
@@ -1273,7 +1290,7 @@ async fn ws_session(hub: Arc<Hub>, device: String, since: i64, mut socket: WebSo
                     }
                     Ok(HubMsg::Revoked(_)) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        if !send_backlog(&hub, &mut socket, &mut last).await {
+                        if !send_backlog(&hub, &device, &mut socket, &mut last).await {
                             break;
                         }
                     }

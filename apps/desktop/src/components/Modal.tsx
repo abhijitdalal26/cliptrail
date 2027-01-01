@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEvent } from "../lib/hooks";
 import { X } from "lucide-react";
 import { cx } from "../lib/cx";
 import { IconButton } from "./ui";
@@ -18,19 +19,42 @@ export function Modal({
   width?: number;
   footer?: ReactNode;
 }) {
-  useEffect(() => {
+  const dialog = useRef<HTMLDivElement>(null);
+  const close = useEvent(onClose);
+  useLayoutEffect(() => {
+    const root = dialog.current!;
+    const previous = document.activeElement;
+    const controls = () => Array.from(root.querySelectorAll<HTMLElement>(
+      'button, a[href], input, select, textarea, [tabindex]',
+    )).filter((node) => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
+    if (!root.contains(previous)) (controls()[0] ?? root).focus();
     const onKey = (e: KeyboardEvent) => {
+      const modals = document.querySelectorAll('[aria-modal="true"]');
+      if (modals[modals.length - 1] !== root || e.defaultPrevented || e.isComposing) return;
+      if (e.key === "Tab") {
+        const buttons = controls();
+        const first = buttons[0] ?? root;
+        const last = buttons.at(-1) ?? root;
+        const active = document.activeElement;
+        if (!root.contains(active) || active === root || active === (e.shiftKey ? first : last)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        }
+      }
       // A control that records keys (the hotkey input) uses Esc to cancel.
       const t = e.target as HTMLElement | null;
       if (e.key === "Escape" && !t?.closest?.("[data-records-keys]")) {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        close();
       }
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, [close]);
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-center p-6">
@@ -40,6 +64,8 @@ export function Modal({
       />
       <div
         role="dialog"
+        ref={dialog}
+        tabIndex={-1}
         aria-modal
         aria-label={title}
         className={cx(

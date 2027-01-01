@@ -4,6 +4,7 @@
 import { applyMock, availableMock } from "./mockTransforms";
 import type {
   CaptureState,
+  ClearPreview,
   Clip,
   Collection,
   DayCount,
@@ -599,6 +600,7 @@ function list(q: ListQuery) {
     if (q.kind && c.kind !== q.kind) return false;
     if (q.pinned_only && !c.pinned) return false;
     if (q.collection_id && c.collection_id !== q.collection_id) return false;
+    if (q.device_id && c.device_id !== q.device_id) return false;
     if (q.source_app && c.source_app !== q.source_app) return false;
     if (q.from != null && c.last_seen_at < q.from) return false;
     if (q.to != null && c.last_seen_at >= q.to) return false;
@@ -608,7 +610,7 @@ function list(q: ListQuery) {
     }
     if (term) {
       if (c.masked) return false;
-      const hay = `${c.text ?? ""}\n${c.files.join("\n")}\n${c.subkind ?? ""}`.toLowerCase();
+      const hay = `${c.alias ?? ""}\n${c.source_app ?? ""}\n${c.text ?? ""}\n${c.files.join("\n")}\n${c.subkind ?? ""}`.toLowerCase();
       if (!hay.includes(term)) return false;
     }
     return true;
@@ -658,6 +660,8 @@ const mockSettings: SettingsView = {
     max_image_mb: 8,
     sensitive_ttl_minutes: 60 * 24,
     excluded_apps: [...DEFAULT_EXCLUDED],
+    mcp_live_clipboard: false,
+    device_only: false,
     clean_links: false,
     auto_update_check: null,
     show_tray_icon: true,
@@ -709,6 +713,13 @@ export async function handle(cmd: string, a: Record<string, unknown>): Promise<u
     }
     case "source_apps":
       return stats().top_apps.map(([a]) => a);
+    case "set_alias": {
+      const c = db.find((x) => x.id === a.id);
+      if (!c?.pinned || c.masked || c.kind === "sensitive") throw "Choose a non-sensitive favorite";
+      c.alias = (a.alias as string | null)?.trim() || null;
+      publish("clips-updated", null);
+      return null;
+    }
     case "set_pinned": {
       const c = db.find((x) => x.id === a.id);
       if (c) c.pinned = a.pinned as boolean;
@@ -770,11 +781,16 @@ export async function handle(cmd: string, a: Record<string, unknown>): Promise<u
     }
     case "delete_clip": {
       const i = db.findIndex((x) => x.id === a.id);
-      if (i >= 0) trash.unshift({ ...db.splice(i, 1)[0], deleted_at: Date.now() });
-      return null;
+      if (i < 0) return "missing";
+      const [c] = db.splice(i, 1);
+      if (!c.masked) trash.unshift({ ...c, deleted_at: Date.now() });
+      publish("clips-updated", null);
+      return c.masked ? "deleted" : "trashed";
     }
     case "list_trash":
-      return trash.filter((c) => a.before == null || c.deleted_at! < (a.before as number)).slice(0, a.limit as number);
+      return trash.sort((x, y) => y.deleted_at! - x.deleted_at! || (x.id < y.id ? 1 : -1))
+        .filter((c) => a.before == null || c.deleted_at! < (a.before as number) ||
+          (c.deleted_at === a.before && a.beforeId != null && c.id < String(a.beforeId))).slice(0, a.limit as number);
     case "restore_clip": {
       const i = trash.findIndex((x) => x.id === a.id);
       if (i < 0) return false;
@@ -799,21 +815,39 @@ export async function handle(cmd: string, a: Record<string, unknown>): Promise<u
     case "save_image":
       return "C:\\Users\\you\\Downloads\\ClipTrail.png";
     case "clear_count":
-      return db.filter((c) => !(a.keepPinned && c.pinned)).length;
     case "clear_history": {
-      const before = db.length;
-      for (let i = db.length - 1; i >= 0; i--) if (!(a.keepPinned && db[i].pinned)) db.splice(i, 1);
+      const preview = a.preview as ClearPreview | undefined;
+      const keep = preview?.keep_pinned ?? Boolean(a.keepPinned);
+      const rows = db.filter((c) => !(keep && (c.pinned || c.collection_id)));
+      const revision = JSON.stringify(rows.map((c) => [c.id, c.last_seen_at]));
+      if (cmd === "clear_count") return {
+        clearable: rows.length, protected: db.length - rows.length, trashed: trash.length,
+        syncable: rows.filter((c) => !c.masked).length, keep_pinned: keep,
+        scope: a.everywhere ? "all_devices" : "local_only", revision,
+      } satisfies ClearPreview;
+      if (preview?.revision !== revision) throw "History changed. Review the new count.";
+      const removed = new Set(rows);
+      for (let i = db.length - 1; i >= 0; i--) if (removed.has(db[i])) db.splice(i, 1);
       publish("clips-updated", null);
-      return before - db.length;
+      return rows.length;
     }
-    case "copy_clip": {
-      const c = db.find((x) => x.id === a.id);
-      const text = c?.text && a.transform ? transformText(c, a.transform as Transform) : c?.text;
-      if (text) await navigator.clipboard?.writeText(text).catch(() => undefined);
+    case "copy_joined": {
+      const texts = (a.ids as string[]).map((id) => {
+        const c = db.find((x) => x.id === id);
+        if (!c?.text || c.masked || c.kind === "sensitive" || c.deleted_at) throw "Text unavailable";
+        return c.text;
+      });
+      await navigator.clipboard.writeText(texts.join(String(a.separator)));
       return null;
     }
     case "paste_clip":
-      throw "Paste-back isn't available in the browser preview";
+    case "copy_clip": {
+      const c = db.find((x) => x.id === a.id);
+      const text = c?.text && a.transform ? transformText(c, a.transform as Transform) : c?.text;
+      if (!text || !navigator.clipboard) throw "Clipboard unavailable in this preview";
+      await navigator.clipboard.writeText(text);
+      return cmd === "paste_clip" ? "copiedOnly" : null;
+    }
     case "transform_clip": {
       const c = db.find((x) => x.id === a.id);
       if (!c) throw "That clip no longer exists";
@@ -864,7 +898,7 @@ export async function handle(cmd: string, a: Record<string, unknown>): Promise<u
     case "get_settings":
       return { ...mockSettings, capture: captureState() };
     case "update_settings": {
-      const s = a.settings as Settings;
+      const s = { ...mockSettings.settings, ...(a.settings as Partial<Settings>) };
       if (/^(ctrl\+)?alt\+tab$/i.test(s.picker_shortcut) || /^win\+/i.test(s.picker_shortcut)) {
         throw `${s.picker_shortcut} is already in use by another app`;
       }

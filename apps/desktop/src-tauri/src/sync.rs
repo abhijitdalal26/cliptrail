@@ -67,15 +67,14 @@ pub fn start_if_enabled(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         restart(&app).await;
-        if let Err(error) = restore_phones(&app).await {
-            tracing::warn!("phone pairing restore failed: {error}");
-        }
         emit_changed(&app);
     });
 }
 
 #[derive(Serialize)]
 struct Phone {
+    online: bool,
+    last_seen: Option<i64>,
     pair_id: String,
     device_id: String,
     name: String,
@@ -91,6 +90,8 @@ fn phones(sync: &SyncState) -> CmdResult<Vec<Phone>> {
             .filter(|d| !d.is_self && d.revoked_at.is_none())
         {
             phones.push(Phone {
+                online: device.online,
+                last_seen: device.last_seen,
                 pair_id: pair_id.clone(),
                 device_id: device.id,
                 name: device.name,
@@ -110,6 +111,9 @@ async fn restore_phones(app: &AppHandle) -> CmdResult<()> {
     let ks = keystore(app)?;
     let dd = app.state::<AppState>().data_dir.clone();
     for id in clipd_sync::manual::list(&dd, &*ks).map_err(|e| format!("{e:#}"))? {
+        if lock(&app.state::<SyncState>().manual).contains_key(&id) {
+            continue;
+        }
         match clipd_sync::manual::start(&dd, ks.clone(), &id).await {
             Ok(hub) => track_phone(app, hub),
             Err(error) => tracing::warn!("couldn't start phone pairing: {error}"),
@@ -123,6 +127,11 @@ pub async fn phone_create_offer(app: AppHandle) -> CmdResult<OfferView> {
     let dd = app.state::<AppState>().data_dir.clone();
     let sync = app.state::<SyncState>();
     let _guard = sync.op.lock().await;
+    if !app.state::<AppState>().settings().sync_enabled
+        || app.state::<AppState>().pipeline().is_err()
+    {
+        return Err("Unlock ClipTrail and enable sync before pairing".into());
+    }
     close_pending_phone(&sync).await;
     #[cfg(target_os = "windows")]
     crate::firewall::ensure_local_network_access().await?;
@@ -230,9 +239,17 @@ async fn restart(app: &AppHandle) {
     stop(app).await;
     *lock(&sync.error) = None;
     let settings = app.state::<AppState>().settings();
-    if !settings.sync_enabled {
+    if !settings.sync_enabled || app.state::<AppState>().pipeline().is_err() {
+        close_pending_phone(&sync).await;
+        let hubs = std::mem::take(&mut *lock(&sync.manual));
+        for hub in hubs.into_values() {
+            hub.shutdown().await;
+        }
         emit_changed(app);
         return;
+    }
+    if let Err(error) = restore_phones(app).await {
+        tracing::warn!("phone pairing restore failed: {error}");
     }
     let result = start(app, settings.sync_port).await;
     match result {
@@ -369,12 +386,13 @@ async fn view(app: &AppHandle) -> CmdResult<SyncView> {
 
 fn save_settings(app: &AppHandle, f: impl FnOnce(&mut crate::settings::Settings)) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    let mut s = state.settings();
-    f(&mut s);
-    let s = s.normalized();
-    s.save(&state.data_dir)
-        .map_err(|e| format!("Couldn't save settings: {e:#}"))?;
-    *lock(&state.settings) = s;
+    state.change_settings(
+        |s| {
+            f(s);
+            Ok(())
+        },
+        |_, _| Ok(()),
+    )?;
     let _ = app.emit("settings-changed", ());
     Ok(())
 }

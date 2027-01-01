@@ -3,6 +3,7 @@
 //! Only `show` prints a clip body in full. Everything else prints ids,
 //! kinds and a one-line preview; `watch` never prints clip content at all.
 
+mod backup;
 mod lock;
 mod sync;
 
@@ -37,6 +38,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Save a portable passphrase-encrypted archive in a new file.
+    Backup { out: PathBuf },
+    /// Verify an archive offline. Add --into NEW_DIRECTORY to restore, with sync off.
+    Restore {
+        archive: PathBuf,
+        #[arg(long)]
+        into: Option<PathBuf>,
+    },
     /// Watch the clipboard and store every copy (Ctrl+C to stop).
     Watch,
     /// List recent clips, newest first.
@@ -140,6 +149,9 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if let Command::Restore { archive, into } = &cli.command {
+        return backup::restore(archive, into.as_deref());
+    }
     let data_dir = cli.data_dir.unwrap_or_else(default_data_dir);
     let config = PipelineConfig::with_defaults(data_dir)?;
     let ks = clipd_sync::default_keystore(&config.data_dir, &config.device_id);
@@ -153,6 +165,8 @@ fn run(cli: Cli) -> Result<()> {
 
     match cli.command {
         Command::Watch => watch(pipeline)?,
+        Command::Backup { out } => backup::export(&pipeline, &out)?,
+        Command::Restore { .. } => unreachable!("handled before opening the active profile"),
         Command::List {
             kind,
             pinned,
@@ -558,6 +572,7 @@ mod tests {
 
     fn row(preview: &str, truncated: bool) -> ClipSummary {
         ClipSummary {
+            alias: None,
             match_context: None,
             id: "01X".into(),
             kind: Kind::Text,

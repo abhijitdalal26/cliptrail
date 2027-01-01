@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clipd_core::{
-    ClipWithHash, CollectionState, IngestOutcome, JournalOp, Kind, ListQuery, Pipeline,
-    PipelineConfig, SyncedClip, SyncedImage, now_millis,
+    ClipWithHash, CollectionState, IngestOutcome, JournalOp, Kind, Pipeline, PipelineConfig,
+    SyncedClip, SyncedImage, now_millis,
 };
 use image::{ImageFormat, imageops};
 use serde::Serialize;
@@ -73,7 +73,46 @@ pub struct Applied {
     pub blob: Option<(String, Vec<u8>)>,
 }
 
+/// At most one background transfer and one interactive transfer per engine,
+/// across LAN and all relays. Stripes coalesce requests for the same blob
+/// without retaining an unbounded map of previously requested hashes.
+#[derive(Default)]
+pub(crate) struct Downloads {
+    stripes: [tokio::sync::Mutex<()>; 32],
+    pub background: tokio::sync::Mutex<()>,
+    pub interactive: tokio::sync::Mutex<()>,
+    pub wake: tokio::sync::Notify,
+}
+
+impl Downloads {
+    pub async fn claim(&self, hash: &[u8]) -> tokio::sync::MutexGuard<'_, ()> {
+        self.stripes[usize::from(hash.first().copied().unwrap_or_default()) % self.stripes.len()]
+            .lock()
+            .await
+    }
+}
+
+/// Enforce the response limit even for chunked downloads with no length.
+pub(crate) async fn image_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
+    const LIMIT: usize = clipd_core::synced::MAX_SYNCED_IMAGE_BYTES + 1024;
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(
+            chunk.len() <= LIMIT - data.len(),
+            "image exceeds transfer limit"
+        );
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
 pub struct Engine {
+    /// Serializes local publication, enrollment snapshots and incoming
+    /// merges that span both the journal and the sealed log.
+    pub(crate) transition: std::sync::Mutex<()>,
+    pub(crate) downloads: Downloads,
+    policy_store: Arc<clipd_core::Store>,
+    policy_cursor: std::sync::Mutex<i64>,
     pub pipeline: Pipeline,
     pub db: SyncDb,
     pub keys: SpaceKeys,
@@ -122,41 +161,110 @@ impl Engine {
         if pipeline.config().device_id != space.device_id {
             bail!("this data dir's device id changed; reset sync and pair again");
         }
-        Ok(Engine {
+        if !crate::manual_space(&space.space_id) {
+            pipeline
+                .store()
+                .set_sync_cursor(Some(db.get_i64("journal_cursor")?))?;
+        }
+        // Explicit-send hubs use a separate history. Restrictions still
+        // belong to the desktop which originated the selected sends.
+        let policy_store = if space.role == Role::Hub && crate::manual_space(&space.space_id) {
+            let root = data_dir
+                .parent()
+                .and_then(Path::parent)
+                .context("missing source history")?;
+            anyhow::ensure!(
+                data_dir.parent() == Some(root.join("manual").as_path()),
+                "invalid selected-send directory"
+            );
+            Arc::new(clipd_core::Store::open(
+                &root.join(clipd_core::pipeline::DB_FILE),
+            )?)
+        } else {
+            pipeline.store().clone()
+        };
+        let engine = Engine {
+            policy_store,
+            policy_cursor: std::sync::Mutex::new(0),
+            transition: std::sync::Mutex::new(()),
+            downloads: Downloads::default(),
             pipeline,
             db,
             keys: SpaceKeys::new(master),
             space,
             data_dir: data_dir.to_path_buf(),
-        })
+        };
+        if engine.role() == Role::Hub {
+            while let Some(env) = engine.db.next_incoming()? {
+                let event = env.open(&engine.keys, &engine.space.space_id)?;
+                engine.publish_incoming(&env, &event)?;
+            }
+        }
+        engine.resume_seed()?;
+        Ok(engine)
+    }
+
+    /// The pending ciphertext owns retries across process death. Apply history
+    /// first and retire the pending row only in the same commit as publication.
+    pub(crate) fn publish_incoming(&self, env: &Envelope, event: &Event) -> Result<(i64, Applied)> {
+        let applied = self.apply_event(event, &env.device_id)?;
+        let (seq, _) = self.db.append_revision(
+            env,
+            &self.keys.hash_tag(&event.hash()?),
+            event.kind_name(),
+            Some(event.revision()),
+            now_millis(),
+        )?;
+        Ok((seq, applied))
+    }
+
+    /// Refresh the indexed exclusion set before serving a page, even to
+    /// already paired peers. A failed policy read stops that transfer.
+    pub(crate) fn shared_page(
+        &self,
+        device: Option<&str>,
+        since: i64,
+        limit: u32,
+    ) -> Result<Vec<crate::envelope::SeqEnvelope>> {
+        let mut cursor = self.policy_cursor.lock().unwrap_or_else(|e| e.into_inner());
+        let restricted = self.policy_store.device_only_hashes_after(*cursor)?;
+        if let Some((last, _)) = restricted.last() {
+            self.db
+                .block_tags(restricted.iter().map(|(_, h)| self.keys.hash_tag(h)))?;
+            *cursor = *last;
+        }
+        self.db.envelopes_for(device, since, limit)
+    }
+
+    /// Re-check queued ciphertext, including rows from versions without
+    /// device-only capture. Remove blocked rows before uploading any blob.
+    pub(crate) fn shareable_outbox(&self, limit: u32) -> Result<Vec<crate::db::OutboxRow>> {
+        loop {
+            let rows = self.db.outbox(limit)?;
+            if rows.is_empty() {
+                return Ok(rows);
+            }
+            let mut kept = Vec::new();
+            let mut blocked = Vec::new();
+            for row in rows {
+                let event = row.env.open(&self.keys, &self.space.space_id)?;
+                if self.policy_store.is_device_only(&event.hash()?)? {
+                    blocked.push(row.env.event_id);
+                } else {
+                    kept.push(row);
+                }
+            }
+            if !blocked.is_empty() {
+                self.db.remove_outbox(&blocked)?;
+            }
+            if !kept.is_empty() {
+                return Ok(kept);
+            }
+        }
     }
 
     pub fn device_id(&self) -> &str {
         &self.space.device_id
-    }
-
-    /// A revoked device with the same name and platform as a paired one is
-    /// that device paired again (reinstall, unpair + pair): credit its clips
-    /// to the current id, so it isn't listed twice. Returns how many clips
-    /// changed.
-    pub fn merge_replaced_devices(&self) -> Result<usize> {
-        let devices = self.db.devices()?;
-        let mut moved = 0;
-        for old in devices.iter().filter(|d| d.revoked_at.is_some()) {
-            let current = devices.iter().find(|d| {
-                d.revoked_at.is_none()
-                    && d.id != old.id
-                    && d.name == old.name
-                    && d.platform == old.platform
-            });
-            if let Some(cur) = current {
-                moved += self.pipeline.store().reassign_device(&old.id, &cur.id)?;
-            }
-        }
-        if moved > 0 {
-            tracing::info!(clips = moved, "credited clips of a re-paired device");
-        }
-        Ok(moved)
     }
 
     pub fn role(&self) -> Role {
@@ -185,7 +293,12 @@ impl Engine {
             // A thumbnail-only clip (over the local cap) has no full image
             // to fetch: advertise an empty blob_id instead of pointing
             // receivers at a blob that can never exist.
-            let has_full = c.clip.image_path.is_some();
+            let has_full = c
+                .clip
+                .image_path
+                .as_deref()
+                .and_then(|p| std::fs::metadata(p).ok())
+                .is_some_and(|m| m.len() <= clipd_core::synced::MAX_SYNCED_IMAGE_BYTES as u64);
             let blob_id = self.keys.blob_id(&c.content_hash);
             if has_full {
                 blob = Some((blob_id.clone(), c.content_hash.clone()));
@@ -247,8 +360,15 @@ impl Engine {
         let entries = self.pipeline.store().journal_since(cursor, JOURNAL_BATCH)?;
         let mut new_cursor = cursor;
         let mut out = Vec::new();
+        let mut bytes = 0;
         for e in entries {
+            if bytes >= crate::envelope::PAGE_BYTES {
+                break;
+            }
             new_cursor = e.seq;
+            if self.policy_store.is_device_only(&e.content_hash)? {
+                continue;
+            }
             match e.op {
                 JournalOp::Upsert => {
                     if let Some(c) = self.pipeline.store().get_by_hash(&e.content_hash)?
@@ -257,6 +377,7 @@ impl Engine {
                         if let Some((blob_id, hash)) = &ev.blob {
                             self.db.put_blob_index(blob_id, hash)?;
                         }
+                        bytes += serde_json::to_vec(&ev.event)?.len();
                         out.push(ev);
                     }
                 }
@@ -303,51 +424,73 @@ impl Engine {
     }
 
     pub fn commit_cursor(&self, cursor: i64) -> Result<()> {
-        self.db.set_i64("journal_cursor", cursor)
+        if crate::manual_space(&self.space.space_id) || self.db.get_i64("journal_cursor")? == cursor
+        {
+            return Ok(());
+        }
+        // Advance the pruning floor *after* the durable sync checkpoint.
+        // A crash in between leaves extra rows, never lost changes.
+        self.db.set_i64("journal_cursor", cursor)?;
+        self.pipeline.store().set_sync_cursor(Some(cursor))
     }
 
-    /// The newest `limit` shareable clips as events, oldest first (pinned
-    /// ones followed by their pin state). Used when a space is created or a
-    /// device pairs, so history shows up on the other side.
-    pub fn backfill(&self, limit: u32) -> Result<Vec<LocalEvent>> {
-        let rows = self.pipeline.store().list(&ListQuery {
-            limit: Some(limit),
-            ..Default::default()
-        })?;
-        // Collections first, so clips find theirs.
-        let mut out: Vec<LocalEvent> = self
-            .pipeline
-            .store()
-            .collection_states()?
-            .into_iter()
-            .map(collection_event)
-            .collect();
-        for s in rows.iter().rev().filter(|s| !s.masked) {
-            let Some(hash) = self.pipeline.store().content_hash(&s.id)? else {
-                continue;
-            };
-            let Some(c) = self.pipeline.store().get_by_hash(&hash)? else {
-                continue;
-            };
-            if let Some(ev) = self.clip_event(&c) {
+    /// Snapshot only hashes before making a new space visible. Journal edits
+    /// from the recorded boundary remain queued, including edits during seed.
+    pub(crate) fn stage_seed(db: &SyncDb, pipeline: &Pipeline) -> Result<()> {
+        let hashes = pipeline.store().live_sync_hashes(Some(BACKFILL_LIMIT))?;
+        db.set("seed_hashes", &serde_json::to_string(&hashes)?)?;
+        db.set_i64("seed_progress", 0)?;
+        db.set_i64("seed_count", 0)?;
+        Ok(())
+    }
+
+    fn resume_seed(&self) -> Result<()> {
+        let Some(snapshot) = self.db.get("seed_hashes")?.filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        let hashes: Vec<Vec<u8>> = serde_json::from_str(&snapshot)?;
+        let progress = self.db.get_i64("seed_progress")? as usize;
+        if progress == 0 {
+            for state in self.pipeline.store().collection_states()? {
+                self.publish_seed(&collection_event(state))?;
+            }
+        }
+        let mut count = self.db.get_i64("seed_count")?;
+        for (i, hash) in hashes.iter().rev().enumerate().skip(progress) {
+            // Re-read each live row, so clearing during an interrupted seed
+            // cannot pull its content from the checkpoint on restart.
+            if let Some(c) = self.pipeline.store().get_by_hash(hash)?
+                && let Some(ev) = self.clip_event(&c)
+            {
                 if let Some((blob_id, h)) = &ev.blob {
                     self.db.put_blob_index(blob_id, h)?;
                 }
-                out.push(ev);
-                if s.pinned || s.collection_id.is_some() {
-                    out.push(LocalEvent {
-                        event: Event::ClipUpdated {
-                            hash: b64(&hash),
-                            pinned: s.pinned,
-                            at: s.last_seen_at,
-                            collection: Some(s.collection_id.clone().unwrap_or_default()),
-                        },
-                        blob: None,
-                    });
+                if self.publish_seed(&ev)? {
+                    count += 1;
+                    let summary = &c.clip.summary;
+                    if summary.pinned || summary.collection_id.is_some() {
+                        self.publish_seed(&LocalEvent {
+                            event: Event::ClipUpdated {
+                                hash: b64(hash),
+                                pinned: summary.pinned,
+                                at: summary.last_seen_at,
+                                collection: Some(summary.collection_id.clone().unwrap_or_default()),
+                            },
+                            blob: None,
+                        })?;
+                    }
                 }
             }
+            self.db.finish_seed_row(i as i64 + 1, count)?;
         }
-        Ok(out)
+        self.db.set("seed_hashes", "")
+    }
+
+    fn publish_seed(&self, ev: &LocalEvent) -> Result<bool> {
+        match self.role() {
+            Role::Hub => Ok(crate::hub_append(self, ev)?.is_some()),
+            Role::Client => crate::client_enqueue(self, ev),
+        }
     }
 
     /// Decrypt and apply an envelope from another device. Own envelopes
@@ -370,10 +513,13 @@ impl Engine {
                 if matches!(c.kind, Kind::Text | Kind::Link)
                 && c.text.as_ref().is_some_and(|text| !text.is_empty() && text.len() <= crate::MAX_MANUAL_TEXT_BYTES)
                 && c.image.is_none() && c.files.is_empty() && c.html.is_none()),
-                "private phone pairing accepts only text and links"
+                crate::envelope::EnvelopeError::Shape("manual space event")
             );
         }
         let hash = event.hash()?;
+        if self.policy_store.is_device_only(&hash)? {
+            return Ok(Applied::default());
+        }
         let clock = self.db.clock(&hash)?;
         match event {
             Event::ClipAdded(c) => {
@@ -465,9 +611,11 @@ impl Engine {
                 if !newer {
                     return Ok(Applied::default());
                 }
+                // The clip write is idempotent. Advance the conflict clock last,
+                // so a failed write or interrupted commit can be replayed.
+                let changed = self.apply_state(&hash, Some(*pinned), collection.as_deref())?;
                 self.db
                     .set_state_clock(&hash, *at, from_device, *pinned, collection.as_deref())?;
-                let changed = self.apply_state(&hash, Some(*pinned), collection.as_deref())?;
                 Ok(Applied {
                     changed,
                     blob: None,
@@ -588,6 +736,20 @@ impl Engine {
         })
     }
 
+    /// Recheck after waiting for a simultaneous visible/background download.
+    pub(crate) async fn already_attached(self: &Arc<Self>, hash: &[u8]) -> Result<bool> {
+        let engine = self.clone();
+        let hash = hash.to_vec();
+        tokio::task::spawn_blocking(move || {
+            engine
+                .pipeline
+                .store()
+                .get_by_hash(&hash)
+                .map(|row| row.is_some_and(|c| c.clip.image_path.is_some()))
+        })
+        .await?
+    }
+
     /// Seal the full image of the clip with this hash for upload/serving.
     pub fn seal_blob(&self, blob_id: &str, hash: &[u8]) -> Result<Option<Vec<u8>>> {
         let Some(c) = self.pipeline.store().get_by_hash(hash)? else {
@@ -596,7 +758,9 @@ impl Engine {
         let Some(path) = c.clip.image_path else {
             return Ok(None);
         };
-        if !std::path::Path::new(&path).exists() {
+        if !std::fs::metadata(&path)
+            .is_ok_and(|m| m.len() <= clipd_core::synced::MAX_SYNCED_IMAGE_BYTES as u64)
+        {
             return Ok(None);
         }
         let png = clipd_core::read_image(&path).context("read image file")?;
@@ -642,10 +806,17 @@ impl Engine {
         let hash = self
             .file_clip_hash(blob_id)?
             .ok_or(FileFetchError::NoClip)?;
+        if self.policy_store.is_device_only(&hash)? {
+            return Err(FileFetchError::NoClip.into());
+        }
         let clip = self
             .pipeline
             .store()
             .get_by_hash(&hash)?
+            .filter(|c| {
+                let s = &c.clip.summary;
+                !s.masked && s.kind == Kind::File && s.device_id == self.space.device_id
+            })
             .ok_or(FileFetchError::NoClip)?;
         let path = clip
             .clip
@@ -694,26 +865,14 @@ impl Engine {
     /// The copied-files clip a device asked for. Blob ids are opaque, so
     /// look through the file clips copied on this computer for the one that matches.
     fn file_clip_hash(&self, blob_id: &str) -> Result<Option<Vec<u8>>> {
-        let store = self.pipeline.store();
-        let files = store.list(&ListQuery {
-            kind: Some(Kind::File),
-            limit: Some(10_000),
-            ..Default::default()
-        })?;
-        for c in files {
-            // Only files copied on this computer: a clip synced from another
-            // device carries paths that device chose, and must never make this
-            // computer read a file for it.
-            if c.device_id != self.space.device_id {
-                continue;
-            }
-            if let Some(h) = store.content_hash(&c.id)?
-                && self.keys.blob_id(&h) == blob_id
-            {
-                return Ok(Some(h));
-            }
-        }
-        Ok(None)
+        // One projection over local hashes, with no UI page cap. Recheck
+        // the winning row after lookup in case it changed meanwhile.
+        Ok(self
+            .pipeline
+            .store()
+            .local_file_hashes(self.device_id())?
+            .into_iter()
+            .find(|hash| self.keys.blob_id(hash) == blob_id))
     }
 }
 
@@ -806,5 +965,160 @@ fn collection_event(st: CollectionState) -> LocalEvent {
             deleted: st.deleted,
         }),
         blob: None,
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use crate::keystore::MemoryKeyStore;
+
+    #[test]
+    fn pending_history_commit_replays_until_published_once() {
+        let dir = std::env::temp_dir().join(format!("ct-replay-{}", ulid::Ulid::generate()));
+        let ks = MemoryKeyStore::default();
+        crate::init_hub(&dir, &ks, "Hub").unwrap();
+        for interrupted_after_apply in [false, true] {
+            let e = Engine::open(&dir, &ks).unwrap();
+            let hash = vec![u8::from(interrupted_after_apply); 32];
+            let event = Event::ClipAdded(Box::new(ClipAdded {
+                hash: b64(&hash),
+                kind: Kind::Text,
+                subkind: None,
+                text: Some("replay fixture".into()),
+                html: None,
+                files: vec![],
+                source_app: None,
+                origin: "dev".into(),
+                created_at: 10,
+                last_seen_at: 11,
+                copy_count: 1,
+                image: None,
+            }));
+            let env = Envelope::seal(&e.keys, &e.space.space_id, "dev", 100, &event).unwrap();
+            let count = e.db.envelope_count().unwrap();
+            assert!(e.db.queue_incoming(&env).unwrap());
+            if interrupted_after_apply {
+                e.apply_event(&event, "dev").unwrap();
+            }
+            drop(e);
+            let e = Engine::open(&dir, &ks).unwrap();
+            assert!(e.db.next_incoming().unwrap().is_none());
+            assert_eq!(e.db.envelope_count().unwrap(), count + 1);
+            assert!(!e.db.queue_incoming(&env).unwrap());
+            let row = e.pipeline.store().get_by_hash(&hash).unwrap().unwrap();
+            assert_eq!(row.clip.summary.copy_count, 1);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn resumed_seed_counts_unique_live_clips_only() {
+        let dir = std::env::temp_dir().join(format!("ct-seed-{}", ulid::Ulid::generate()));
+        let ks = MemoryKeyStore::default();
+        crate::init_hub(&dir, &ks, "Hub").unwrap();
+        let e = Engine::open(&dir, &ks).unwrap();
+        for i in 0..3 {
+            let out = e
+                .pipeline
+                .ingest(clipd_core::RawClip {
+                    content: clipd_core::RawContent::Text {
+                        text: format!("seed fixture {i}"),
+                        html: None,
+                    },
+                    source_app: None,
+                    source_url: None,
+                    captured_at: 100 + i,
+                })
+                .unwrap();
+            let IngestOutcome::Stored { id, .. } = out else {
+                panic!("fixture not stored")
+            };
+            e.pipeline.store().set_pinned(&id, true).unwrap();
+        }
+        Engine::stage_seed(&e.db, &e.pipeline).unwrap();
+        e.db.finish_seed_row(1, 1).unwrap();
+        drop(e);
+        let e = Engine::open(&dir, &ks).unwrap();
+        assert_eq!(e.db.get_i64("seed_count").unwrap(), 3);
+        assert_eq!(e.db.envelope_count().unwrap(), 4);
+        drop(e);
+        assert_eq!(
+            Engine::open(&dir, &ks)
+                .unwrap()
+                .db
+                .envelope_count()
+                .unwrap(),
+            4
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn device_only_duplicate_blocks_pending_outbox_and_log_replay() {
+        let dir = std::env::temp_dir().join(format!("ct-local-{}", ulid::Ulid::generate()));
+        let ks = MemoryKeyStore::default();
+        crate::init_hub(&dir, &ks, "Hub").unwrap();
+        let e = Engine::open(&dir, &ks).unwrap();
+        let raw = |at| clipd_core::RawClip {
+            content: clipd_core::RawContent::Text {
+                text: "local duplicate fixture".into(),
+                html: None,
+            },
+            source_app: None,
+            source_url: None,
+            captured_at: at,
+        };
+        let IngestOutcome::Stored { id, .. } = e.pipeline.ingest(raw(100)).unwrap() else {
+            panic!("fixture not stored")
+        };
+        let (events, cursor) = e.collect_local().unwrap();
+        for ev in &events {
+            crate::hub_append(&e, ev).unwrap();
+            crate::client_enqueue(&e, ev).unwrap();
+        }
+        e.commit_cursor(cursor).unwrap();
+        assert_eq!(e.shared_page(None, 0, 20).unwrap().len(), 1);
+        assert_eq!(e.shareable_outbox(20).unwrap().len(), 1);
+        let mut cfg = e.pipeline.config().clone();
+        cfg.device_only = true;
+        let local = Pipeline::open(cfg).unwrap();
+        local.ingest(raw(101)).unwrap();
+        local.store().set_pinned(&id, true).unwrap();
+        assert!(e.shared_page(None, 0, 20).unwrap().is_empty());
+        assert!(e.shareable_outbox(20).unwrap().is_empty());
+        assert_eq!(e.db.outbox_len().unwrap(), 0);
+        assert!(e.collect_local().unwrap().0.is_empty());
+        assert!(
+            e.pipeline
+                .store()
+                .live_sync_hashes(None)
+                .unwrap()
+                .is_empty()
+        );
+        drop(local);
+        drop(e);
+        assert!(
+            Engine::open(&dir, &ks)
+                .unwrap()
+                .shared_page(None, 0, 20)
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn only_one_request_can_own_a_blob_at_a_time() {
+        let downloads = Downloads::default();
+        let first = downloads.claim(&[1]).await;
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), downloads.claim(&[1]))
+                .await
+                .is_err()
+        );
+        let _other = downloads.claim(&[2]).await;
+        drop(first);
+        let _retry = downloads.claim(&[1]).await;
     }
 }

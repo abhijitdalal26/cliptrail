@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::envelope::{Envelope, SeqEnvelope};
 
-const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
+const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5];
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE state (
@@ -122,6 +122,21 @@ ALTER TABLE clocks ADD COLUMN pinned INTEGER;
 ALTER TABLE clocks ADD COLUMN collection TEXT;
 "#;
 
+/// Existing devices keep their original log. At each subsequent enrollment
+/// we retire missing clips for this and future peers only. Re-copying a
+/// clip produces a fresh envelope, so no list of blocked hashes is needed.
+const SCHEMA_V4: &str = r#"
+ALTER TABLE devices ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE devices ADD COLUMN lan_only INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE envelopes ADD COLUMN hidden_from INTEGER;
+"#;
+
+const SCHEMA_V5: &str = r#"
+CREATE TABLE incoming (event_id TEXT PRIMARY KEY, envelope TEXT NOT NULL);
+ALTER TABLE envelopes ADD COLUMN revision INTEGER;
+CREATE INDEX envelopes_by_revision ON envelopes(hash_tag, ev_kind, revision);
+"#;
+
 /// A relay as stored locally.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelayRow {
@@ -217,6 +232,11 @@ impl SyncDb {
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
             tx.commit()?;
         }
+        // Per-connection projection of the sticky restrictions in clips.db.
+        // Rebuild after every restart; only keyed tags enter the sync store.
+        conn.execute_batch(
+            "CREATE TEMP TABLE device_only_tags(tag TEXT PRIMARY KEY) WITHOUT ROWID;",
+        )?;
         Ok(SyncDb {
             conn: Mutex::new(conn),
         })
@@ -252,6 +272,11 @@ impl SyncDb {
 
     pub fn set_i64(&self, key: &str, v: i64) -> Result<()> {
         self.set(key, &v.to_string())
+    }
+
+    pub(crate) fn finish_seed_row(&self, progress: i64, count: i64) -> Result<()> {
+        self.conn().execute("INSERT INTO state(key,value) VALUES('seed_progress',?1),('seed_count',?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![progress.to_string(),count.to_string()])?;
+        Ok(())
     }
 
     pub fn space(&self) -> Result<Option<SpaceState>> {
@@ -294,7 +319,7 @@ impl SyncDb {
     /// Forget the space entirely (leave / reset).
     pub fn wipe(&self) -> Result<()> {
         self.conn().execute_batch(
-            "DELETE FROM state; DELETE FROM devices; DELETE FROM envelopes; \
+            "DELETE FROM state; DELETE FROM incoming; DELETE FROM devices; DELETE FROM envelopes; \
              DELETE FROM blob_index; DELETE FROM clocks; DELETE FROM outbox; \
              DELETE FROM pending_blobs; DELETE FROM relays; DELETE FROM seen_events; \
              DELETE FROM relay_revoked; DELETE FROM relay_blobs;",
@@ -305,7 +330,11 @@ impl SyncDb {
     // ---- devices -----------------------------------------------------
 
     pub fn upsert_device(&self, d: &DeviceRow, token_sealed: Option<&[u8]>) -> Result<()> {
-        self.conn().execute(
+        Self::save_device(&self.conn(), d, token_sealed)
+    }
+
+    fn save_device(conn: &Connection, d: &DeviceRow, token_sealed: Option<&[u8]>) -> Result<()> {
+        conn.execute(
             "INSERT INTO devices (id, name, platform, token_sealed, paired_at, revoked_at, \
                  last_seen, is_self) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, platform = excluded.platform, \
@@ -324,6 +353,64 @@ impl SyncDb {
                 d.is_self
             ],
         )?;
+        Ok(())
+    }
+
+    #[cfg(feature = "hub")]
+    pub(crate) fn shareable_tags(&self) -> Result<std::collections::HashSet<String>> {
+        let conn = self.conn();
+        let mut stmt=conn.prepare("SELECT DISTINCT hash_tag FROM envelopes WHERE ev_kind='ClipAdded' AND hidden_from IS NULL")?;
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Save access and the enrollment boundary in one transaction, so even
+    /// older clients starting at sequence zero only see eligible history.
+    #[cfg(feature = "hub")]
+    pub(crate) fn enroll_device(
+        &self,
+        d: &DeviceRow,
+        token: &[u8],
+        live_tags: &std::collections::HashSet<String>,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let generation: i64 = tx.query_row(
+            "SELECT coalesce(max(generation), 0) + 1 FROM devices",
+            [],
+            |r| r.get(0),
+        )?;
+        let mut hidden = Vec::new();
+        {
+            let mut tags = tx.prepare(
+                "SELECT seq, hash_tag FROM envelopes WHERE hidden_from IS NULL
+                 AND ev_kind IN ('ClipAdded', 'ClipUpdated')",
+            )?;
+            let mut rows = tags.query([])?;
+            while let Some(r) = rows.next()? {
+                if !live_tags.contains(&r.get::<_, String>(1)?) {
+                    hidden.push(r.get::<_, i64>(0)?);
+                }
+            }
+        }
+        {
+            let mut retire = tx.prepare("UPDATE envelopes SET hidden_from = ?1 WHERE seq = ?2")?;
+            for seq in hidden {
+                retire.execute(params![generation, seq])?;
+            }
+        }
+        Self::save_device(&tx, d, Some(token))?;
+        // A legacy relay replays from zero without device-specific filtering.
+        // Never provision access to it if it could undo this restriction.
+        tx.execute(
+            "UPDATE devices SET generation = ?2, lan_only = EXISTS(
+               SELECT 1 FROM envelopes WHERE hidden_from IS NOT NULL OR ev_kind='ClipDeleted'
+               UNION ALL SELECT 1 FROM devices WHERE lan_only=1
+             ) WHERE id = ?1",
+            params![d.id, generation],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -416,14 +503,69 @@ impl SyncDb {
 
     // ---- hub log -----------------------------------------------------
 
-    /// Append an envelope and compact superseded ones for the same clip.
-    /// Returns the assigned seq, or the existing seq for a duplicate
-    /// `event_id` (idempotent) with `false`.
+    /// Persist ciphertext until history application and log append both finish.
+    pub(crate) fn queue_incoming(&self, env: &Envelope) -> Result<bool> {
+        let conn = self.conn();
+        if conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM envelopes WHERE event_id=?1)",
+            [&env.event_id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(false);
+        }
+        let body = serde_json::to_string(env)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO incoming(event_id, envelope) VALUES(?1, ?2)",
+            params![env.event_id, body],
+        )?;
+        Ok(conn.query_row(
+            "SELECT envelope=?2 FROM incoming WHERE event_id=?1",
+            params![env.event_id, body],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub(crate) fn next_incoming(&self) -> Result<Option<Envelope>> {
+        let row = self
+            .conn()
+            .query_row(
+                "SELECT envelope FROM incoming ORDER BY rowid LIMIT 1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(row.map(|body| serde_json::from_str(&body)).transpose()?)
+    }
+
+    /// Compatibility entry point for opaque callers. Without an authenticated
+    /// logical revision, the record cannot supersede earlier state.
     pub fn append_envelope(
         &self,
         env: &Envelope,
         hash_tag: &str,
         ev_kind: &str,
+        now: Millis,
+    ) -> Result<(i64, bool)> {
+        self.append_revision(env, hash_tag, ev_kind, None, now)
+    }
+
+    #[cfg(test)]
+    fn append_test_revision(
+        &self,
+        env: &Envelope,
+        hash_tag: &str,
+        ev_kind: &str,
+        now: Millis,
+    ) -> Result<(i64, bool)> {
+        self.append_revision(env, hash_tag, ev_kind, Some(self.head_seq()? + 1), now)
+    }
+
+    pub(crate) fn append_revision(
+        &self,
+        env: &Envelope,
+        hash_tag: &str,
+        ev_kind: &str,
+        revision: Option<Millis>,
         now: Millis,
     ) -> Result<(i64, bool)> {
         let mut conn = self.conn();
@@ -436,11 +578,13 @@ impl SyncDb {
             )
             .optional()?
         {
+            tx.execute("DELETE FROM incoming WHERE event_id=?1", [&env.event_id])?;
+            tx.commit()?;
             return Ok((seq, false));
         }
         tx.execute(
             "INSERT INTO envelopes (event_id, device_id, ts, nonce, ct, hash_tag, ev_kind, \
-                 received_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 received_at,revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 env.event_id,
                 env.device_id,
@@ -449,38 +593,63 @@ impl SyncDb {
                 env.ct,
                 hash_tag,
                 ev_kind,
-                now
+                now,
+                revision
             ],
         )?;
         let seq = tx.last_insert_rowid();
-        // Keep only the newest state per clip: latest add, latest pin
-        // change, and every tombstone (a stale add after a delete must not
-        // resurrect the clip on a device that catches up later).
-        let superseded = match ev_kind {
-            "ClipAdded" => "('ClipAdded')",
-            "ClipUpdated" => "('ClipUpdated')",
-            "SpaceConfig" => "('SpaceConfig')",
-            // Tagged by the collection id, never a clip's.
-            "CollectionUpdated" => "('CollectionUpdated')",
-            _ => "('ClipAdded', 'ClipUpdated')",
-        };
-        tx.execute(
-            &format!(
-                "DELETE FROM envelopes WHERE hash_tag = ?1 AND seq < ?2 AND ev_kind IN {superseded}"
-            ),
-            params![hash_tag, seq],
-        )?;
+        // Arrival order is unrelated to conflict resolution. Never compact an
+        // unknown legacy clock, a tie, or a newer revision from a different peer.
+        if ev_kind == "ClipDeleted" {
+            tx.execute(
+                "DELETE FROM envelopes WHERE hash_tag=?1 AND ev_kind IN ('ClipAdded','ClipUpdated')
+                 AND revision<=?2",
+                params![hash_tag, revision],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM envelopes WHERE hash_tag=?1 AND ev_kind=?2 AND revision<?3",
+                params![hash_tag, ev_kind, revision],
+            )?;
+        }
+        tx.execute("DELETE FROM incoming WHERE event_id=?1", [&env.event_id])?;
         tx.commit()?;
         Ok((seq, true))
     }
 
+    pub(crate) fn block_tags(&self, tags: impl Iterator<Item = String>) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("INSERT OR IGNORE INTO device_only_tags(tag) VALUES(?1)")?;
+            for tag in tags {
+                stmt.execute([tag])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn envelopes_since(&self, since: i64, limit: u32) -> Result<Vec<SeqEnvelope>> {
+        self.envelopes_for(None, since, limit)
+    }
+
+    pub(crate) fn envelopes_for(
+        &self,
+        device: Option<&str>,
+        since: i64,
+        limit: u32,
+    ) -> Result<Vec<SeqEnvelope>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT seq, event_id, device_id, ts, nonce, ct FROM envelopes \
-             WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            "SELECT seq, event_id, device_id, ts, nonce, ct FROM envelopes
+             WHERE seq > ?1 AND hash_tag NOT IN (SELECT tag FROM device_only_tags)
+             AND (?3 IS NULL OR (
+                (hidden_from IS NULL OR hidden_from > (SELECT generation FROM devices WHERE id = ?3))
+                AND (ev_kind != 'SpaceConfig' OR (SELECT lan_only = 0 FROM devices WHERE id = ?3))
+             )) ORDER BY seq LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![since, limit], |r| {
+        let rows = stmt.query_map(params![since, limit, device], |r| {
             Ok(SeqEnvelope {
                 seq: r.get(0)?,
                 env: Envelope {
@@ -493,7 +662,7 @@ impl SyncDb {
                 },
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(crate::envelope::bounded_page(rows)?)
     }
 
     pub fn head_seq(&self) -> Result<i64> {
@@ -626,8 +795,13 @@ impl SyncDb {
             ))
         })?;
         let mut out = Vec::new();
+        let mut bytes = 0;
         for row in rows {
             let (env, blob_id, blob_hash) = row?;
+            bytes += env.len() + 1024;
+            if !out.is_empty() && bytes > crate::envelope::PAGE_BYTES {
+                break;
+            }
             out.push(OutboxRow {
                 env: serde_json::from_str(&env).context("corrupt outbox row")?,
                 blob: blob_id.zip(blob_hash),
@@ -892,30 +1066,52 @@ mod tests {
     }
 
     #[test]
+    fn reversed_event_revisions_keep_winners_and_ties() {
+        let db = SyncDb::open_in_memory().unwrap();
+        for (id, kind, revision) in [
+            ("new", "ClipAdded", 100),
+            ("winner", "ClipUpdated", 110),
+            ("older", "ClipUpdated", 90),
+            ("tie", "ClipUpdated", 110),
+            ("stale", "ClipDeleted", 95),
+        ] {
+            db.append_revision(&env(id), "tag", kind, Some(revision), 0)
+                .unwrap();
+        }
+        let ids: Vec<_> = db
+            .envelopes_since(0, 20)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.env.event_id)
+            .collect();
+        assert_eq!(ids, ["new", "winner", "tie", "stale"]);
+    }
+
+    #[test]
     fn log_appends_idempotently_and_compacts() {
         let db = SyncDb::open_in_memory().unwrap();
         assert_eq!(
-            db.append_envelope(&env("A1"), "h1", "ClipAdded", 0)
+            db.append_test_revision(&env("A1"), "h1", "ClipAdded", 0)
                 .unwrap(),
             (1, true)
         );
         assert_eq!(
-            db.append_envelope(&env("U1"), "h1", "ClipUpdated", 0)
+            db.append_test_revision(&env("U1"), "h1", "ClipUpdated", 0)
                 .unwrap(),
             (2, true)
         );
         assert_eq!(
-            db.append_envelope(&env("A2"), "h1", "ClipAdded", 0)
+            db.append_test_revision(&env("A2"), "h1", "ClipAdded", 0)
                 .unwrap(),
             (3, true)
         );
         assert_eq!(
-            db.append_envelope(&env("A2"), "h1", "ClipAdded", 0)
+            db.append_test_revision(&env("A2"), "h1", "ClipAdded", 0)
                 .unwrap(),
             (3, false)
         );
         assert_eq!(
-            db.append_envelope(&env("B1"), "h2", "ClipAdded", 0)
+            db.append_test_revision(&env("B1"), "h2", "ClipAdded", 0)
                 .unwrap(),
             (4, true)
         );
@@ -927,15 +1123,67 @@ mod tests {
                 .collect()
         };
         assert_eq!(ids(&db), ["U1", "A2", "B1"]);
-        db.append_envelope(&env("D1"), "h1", "ClipDeleted", 0)
+        db.append_test_revision(&env("D1"), "h1", "ClipDeleted", 0)
             .unwrap();
         assert_eq!(ids(&db), ["B1", "D1"]);
         // A later add keeps the tombstone.
-        db.append_envelope(&env("A3"), "h1", "ClipAdded", 0)
+        db.append_test_revision(&env("A3"), "h1", "ClipAdded", 0)
             .unwrap();
         assert_eq!(ids(&db), ["B1", "D1", "A3"]);
         assert_eq!(db.head_seq().unwrap(), 6);
         assert_eq!(db.envelopes_since(5, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    #[cfg(feature = "hub")]
+    fn enrollment_excludes_historical_rows_and_unscoped_relay_credentials() {
+        let db = SyncDb::open_in_memory().unwrap();
+        let mut device = DeviceRow {
+            id: "old".into(),
+            name: "phone".into(),
+            platform: "android".into(),
+            paired_at: 1,
+            revoked_at: None,
+            last_seen: None,
+            is_self: false,
+        };
+        db.upsert_device(&device, Some(b"token")).unwrap();
+        db.append_test_revision(&env("A"), "a", "ClipAdded", 1)
+            .unwrap();
+        db.append_test_revision(&env("B"), "b", "ClipAdded", 2)
+            .unwrap();
+        db.append_test_revision(&env("R"), "config", "SpaceConfig", 3)
+            .unwrap();
+        device.id = "new".into();
+        db.enroll_device(&device, b"token", &["b".to_owned()].into())
+            .unwrap();
+        let seqs = |id| {
+            db.envelopes_for(Some(id), 0, 100)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.seq)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(seqs("old"), [1, 2, 3]);
+        assert_eq!(seqs("new"), [2]);
+        db.append_test_revision(&env("A2"), "a", "ClipAdded", 4)
+            .unwrap();
+        assert_eq!(seqs("new"), [2, 4]);
+    }
+
+    #[test]
+    fn outgoing_pages_bound_encoded_bytes_and_keep_progress() {
+        let db = SyncDb::open_in_memory().unwrap();
+        for n in 0..6 {
+            let mut row = env(&format!("event-{n}"));
+            row.ct = "x".repeat(2 * 1024 * 1024 * 4 / 3);
+            db.push_outbox(&row, None, 0).unwrap();
+        }
+        let page = db.outbox(100).unwrap();
+        assert_eq!(page.len(), 4);
+        db.remove_outbox(&page.into_iter().map(|r| r.env.event_id).collect::<Vec<_>>())
+            .unwrap();
+        assert_eq!(db.outbox(100).unwrap().len(), 2);
     }
 
     #[test]
@@ -993,9 +1241,9 @@ mod tests {
         assert!(db.remove_relay("https://r").unwrap());
         assert!(db.relay_blobs("https://r", 10).unwrap().is_empty());
         assert!(!db.relay_revoked("https://r", "P1").unwrap());
-        db.append_envelope(&env("C1"), "cfg", "SpaceConfig", 0)
+        db.append_test_revision(&env("C1"), "cfg", "SpaceConfig", 0)
             .unwrap();
-        db.append_envelope(&env("C2"), "cfg", "SpaceConfig", 0)
+        db.append_test_revision(&env("C2"), "cfg", "SpaceConfig", 0)
             .unwrap();
         assert_eq!(db.envelope_count().unwrap(), 1, "newest config only");
     }

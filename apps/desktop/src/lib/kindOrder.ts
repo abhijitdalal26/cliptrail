@@ -34,7 +34,7 @@ export function useKindOrder(): [Kind[], (next: Kind[]) => void] {
     const settings = { ...view.settings, kind_order: next };
     setView({ ...view, settings });
     void api
-      .updateSettings(settings)
+      .updateSettings({ kind_order: next })
       .then(setView)
       .catch(() => undefined);
   };

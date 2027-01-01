@@ -18,12 +18,44 @@ const DAY_MS: Millis = 86_400_000;
 const RETENTION_BATCH: u32 = 500;
 static RETENTION_JOB: Mutex<()> = Mutex::new(());
 
+#[cfg(mobile)]
+static UI_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A tile, share target or foreground service can be the only entry point
+/// for the lifetime of an Android process. Hand cleanup to the UI worker
+/// once Tauri starts. Reads always enforce deadlines independently.
+#[cfg(mobile)]
+pub fn spawn_headless(core: std::sync::Arc<crate::state::Core>) {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        if let Err(e) = std::thread::Builder::new()
+            .name("cliptrail-native-expiry".into())
+            .spawn(move || {
+                while !UI_STARTED.load(std::sync::atomic::Ordering::Acquire) {
+                    if let Ok(p) = core.pipeline()
+                        && let Err(e) = guard("native expiry", || p.prune())
+                    {
+                        tracing::warn!("{e}");
+                    }
+                    std::thread::sleep(TICK * PRUNE_EVERY);
+                }
+            })
+        {
+            tracing::warn!("could not start native expiry: {e}");
+        }
+    });
+}
+
 pub fn spawn(app: AppHandle) {
+    #[cfg(mobile)]
+    UI_STARTED.store(true, std::sync::atomic::Ordering::Release);
     std::thread::Builder::new()
         .name("cliptrail-maintenance".into())
         .spawn(move || {
             std::thread::sleep(Duration::from_secs(5));
             let mut was_paused = app.state::<AppState>().is_paused();
+            #[cfg(desktop)]
+            let mut previous_error = None;
             let mut tick = 0u32;
             loop {
                 if tick.is_multiple_of(PRUNE_EVERY) {
@@ -32,6 +64,15 @@ pub fn spawn(app: AppHandle) {
                     tray::refresh(&app);
                 }
                 let state = app.state::<AppState>();
+                #[cfg(desktop)]
+                {
+                    let error = crate::commands::backend_status(app.clone());
+                    if error != previous_error {
+                        previous_error = error;
+                        let _ = app.emit("backend-changed", ());
+                        tray::refresh(&app);
+                    }
+                }
                 let paused = state.is_paused();
                 if paused != was_paused {
                     // A timed pause ran out.
@@ -80,7 +121,11 @@ pub fn apply_retention(app: &AppHandle) {
     loop {
         let count = match guard("retention", || {
             p.retain_batch(cutoff, RETENTION_BATCH, || {
-                lock(&state.settings).retention_days == Some(days)
+                // A settings change may itself be opening the database. Defer this batch rather than waiting with a write lock.
+                state
+                    .settings
+                    .try_lock()
+                    .is_ok_and(|settings| settings.retention_days == Some(days))
             })
         }) {
             Ok(n) => n,

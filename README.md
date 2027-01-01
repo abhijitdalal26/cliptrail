@@ -45,7 +45,7 @@ Set `CLIPTRAIL_DATA_DIR` to keep a throwaway history while experimenting. The qu
 - Sorts clips into useful categories and lets you search by text, date, type, device and source app. Favorites and collections help keep important items close.
 - Opens a quick picker with **Ctrl+Shift+Space** so you can find and paste a previous clip without leaving the app you are using.
 - Syncs history between paired devices over your local network with end-to-end encryption. Pairing is explicit; there is no account or cloud history service.
-- Lets Android save the current clipboard when you ask, using the **Save clipboard** Quick Settings tile or **Share → Save to ClipTrail**. Android does not silently monitor the clipboard.
+- Lets Android save the current clipboard when you ask, using the **Save clipboard** Quick Settings tile or **Share → Save to ClipTrail**. Reading the clipboard on open or resume is opt-in. Android may hide the source app, so exclusions cannot catch every password-manager copy.
 - Excludes password managers by default, masks detected sensitive clips and deletes them after their configured expiry. Detection is a helpful safeguard, not a replacement for a password manager.
 - Uses no telemetry. Update checks are opt-in and updates are never installed without your confirmation.
 
@@ -54,10 +54,24 @@ Set `CLIPTRAIL_DATA_DIR` to keep a throwaway history while experimenting. The qu
 1. Install ClipTrail on your computer and open it. It stays in the tray while it records eligible copies.
 2. Copy normally. Open the dashboard to browse, favorite or organize a clip, or press **Ctrl+Shift+Space** to search and paste one from any app.
 3. On Android, open ClipTrail and save clipboard content with its tile, or use **Share → Save to ClipTrail** from another app.
-4. Open **Settings → Devices → Connect phone** on your computer. Scan the QR code in ClipTrail on Android and compare the check codes. Use **Share → ClipTrail** or **Save clipboard** on Android to add clips to the shared history.
+4. Open **Settings → Devices → Connect phone** on your computer. Choose **Two-way history** or **Selected clips only** before scanning the QR code on Android. Compare the check codes. In selected mode, send text or links individually from their desktop preview. In two-way mode, use **Share → ClipTrail** or **Save clipboard** on Android to add clips to shared history.
 5. Both devices need to be reachable on the same Wi-Fi or phone hotspot for local transfer. On Windows, approve ClipTrail's one-time local-network firewall prompt; you do not need to change the network profile. The rule is limited to ClipTrail and local-subnet devices.
 
-**Connect phone shares existing eligible history and new clips in both directions.** Pair only with your own trusted devices. Masked clips stay on their original device. Older selected-send connections only receive the text or link you send explicitly.
+**Two-way history shares eligible existing history and future clips.** Pair only with your own trusted devices. Masked clips stay on their original device. **Selected clips only** sends individual text clips and links from the computer.
+
+## Changes on this development branch
+
+- In **Privacy**, turn on **Keep new copies on this device** to exclude new captures from sync. The restriction follows repeated copies even if you later turn it off. It cannot recall copies already shared. This setting controls sync. Local apps with access to your history can still read ordinary clips.
+- **AI assistants** requires separate permission to read the live clipboard. Unknown or excluded sources are withheld. Leave this switch off to allow history tools alone.
+- Name a favorite to find it by name on this device. Select ordinary text clips for the temporary paste queue, then use **Paste next** in the picker or copy them as one block.
+- On Windows, **Find text in image** uses locally installed OCR languages for a full-size image. Recognized text is temporary and may contain private information. It is cleared when you leave the preview.
+- **Android** keeps the newest 20 imported files encrypted in the app. Use Save to keep a separate copy in Downloads. Temporary file access expires after five minutes or when the app process exits.
+
+### Portable backup
+
+Run `clipd backup history.ctbackup` and choose a strong passphrase. Keep it separately. Run `clipd restore history.ctbackup` to verify the archive and preview counts without changing your profile. To restore to a new directory, run `clipd restore history.ctbackup --into restored-profile`.
+
+The archive contains eligible history including device-only clips, collections, favorite names and available images. It skips masked clips, Trash, external file references and pairing keys. Restore starts with sync disabled. Keep the original profile until you verify the restored one.
 
 ## Docs
 

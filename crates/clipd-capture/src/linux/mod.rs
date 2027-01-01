@@ -88,6 +88,13 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    pub(crate) fn is_running(&self) -> bool {
+        match &self._inner {
+            Inner::Wayland(w) => w.is_running(),
+            Inner::X11(w) => w.is_running(),
+        }
+    }
+
     pub fn spawn<F>(on_clip: F) -> Result<Self>
     where
         F: Fn(RawClip) + Send + 'static,

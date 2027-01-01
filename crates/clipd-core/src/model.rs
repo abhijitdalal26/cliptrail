@@ -114,6 +114,9 @@ pub struct MatchContext {
 pub struct ClipSummary {
     #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
     pub match_context: Option<MatchContext>,
+    /// Local only. Never included in replication payloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
     pub id: String,
     pub kind: Kind,
     pub subkind: Option<String>,

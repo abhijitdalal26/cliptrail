@@ -1,3 +1,4 @@
+import { syncProgress } from "../lib/syncProgress";
 import { useEffect, useState, type ReactNode } from "react";
 import { formatDistanceToNowStrict } from "date-fns";
 import { CircleCheck, Copy, QrCode, RefreshCw, ShieldCheck, TriangleAlert, Wifi } from "lucide-react";
@@ -58,7 +59,7 @@ export function DevicesSection() {
       <h3 className="mb-2 px-1 text-[11px] font-semibold tracking-[0.05em] text-fg-3 uppercase">Devices</h3>
       <div className="divide-y divide-[var(--border)] overflow-visible rounded-xl border border-line bg-panel">
         {view.phones?.map((phone) => (
-          <Row key={phone.pair_id} title={phone.name} desc="Previously paired for selected clips. Reconnect below to share history.">
+          <Row key={phone.pair_id} title={phone.name} desc={`${phone.online ? "Online now" : `Last seen ${ago(phone.last_seen)}`} · Selected clips only. Use Send in the preview of a text clip or link.`}>
             <Button size="sm" onClick={() => void run(() => syncApi.revokePhone(phone.pair_id, phone.device_id))}>Revoke</Button>
           </Row>
         ))}
@@ -88,6 +89,17 @@ export function DevicesSection() {
           </div>
         </Row>
 
+        {view.enabled && (
+          <details className="px-4 py-3 text-xs text-fg-2">
+            <summary className="cursor-pointer">Sync activity on this device</summary>
+            <p className="mt-2" role="status">
+              {!st.running ? "Stopped" : st.role === "client" && !st.connected ? "Waiting for connection" :
+                syncProgress(st).pending ? "Work pending" : "No pending work reported"}
+              {" · "}{st.outbox} outgoing · {st.pending_images} images · {syncProgress(st).gap} sequence gap
+            </p>
+            <div className="mt-2"><Button size="sm" disabled={busy} icon={RefreshCw} onClick={() => void run(syncApi.restart)}>Restart sync on this device</Button></div>
+          </details>
+        )}
         {view.enabled && st.running && !isClient && <PairRow />}
 
         {view.enabled && devices.length > 0 && (
@@ -147,6 +159,7 @@ function StatusLine({ view }: { view: SyncView }) {
 }
 
 function PairRow() {
+  const [selectedOnly, setSelectedOnly] = useState(false);
   const [starting, setStarting] = useState(false);
   const [offer, setOffer] = useState<OfferView | null>(null);
   const [paired, setPaired] = useState<PairedNotice | null>(null);
@@ -157,7 +170,7 @@ function PairRow() {
   useEffect(() => {
     if (!offer) return;
     const t = window.setInterval(() => setNow(Date.now()), 1000);
-    const un = listen<PairedNotice>("sync-paired", (n) => {
+    const un = listen<PairedNotice>(selectedOnly ? "phone-paired" : "sync-paired", (n) => {
       setPaired(n);
       setOffer(null);
       refreshSync();
@@ -166,9 +179,9 @@ function PairRow() {
       window.clearInterval(t);
       un();
     };
-  }, [offer]);
+  }, [offer, selectedOnly]);
 
-  const cancelOffer = syncApi.cancelOffer;
+  const cancelOffer = selectedOnly ? syncApi.cancelPhoneOffer : syncApi.cancelOffer;
   useEffect(() => () => void cancelOffer().catch(() => undefined), [cancelOffer]);
 
   const start = async () => {
@@ -176,7 +189,7 @@ function PairRow() {
     try {
       setPaired(null);
       setCopied(false);
-      const o = await syncApi.createOffer();
+      const o = await (selectedOnly ? syncApi.createPhoneOffer() : syncApi.createOffer());
       setNow(Date.now());
       setOffer(o);
       setError(null);
@@ -203,7 +216,15 @@ function PairRow() {
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-medium text-fg">Connect your phone</div>
           <div className="mt-0.5 text-[12px] leading-[1.45] text-fg-3">
-            Pairing shares existing history and new clips allowed by your privacy settings.
+            <select aria-label="Phone sharing mode" className="mb-1 block rounded-md border border-line bg-panel p-1.5 text-fg"
+              disabled={starting || !!offer} value={selectedOnly ? "selected" : "history"}
+              onChange={(e) => { setPaired(null); setSelectedOnly(e.target.value === "selected"); }}>
+              <option value="history">Two-way history</option>
+              <option value="selected">Selected clips only</option>
+            </select>
+            {selectedOnly ? "Send individual text clips and links from this computer. Neither device shares history automatically." :
+              "Share eligible history and future copies in both directions."}
+            {!selectedOnly && offer?.history_count != null && <div>{offer.history_count.toLocaleString()} eligible clips on this computer when the code was created.</div>}
           </div>
         </div>
         {!offer && (
@@ -349,7 +370,7 @@ function DeviceRow({
               .catch((e) => onError(errorMessage(e)));
           }}
         >
-          {confirm ? "Confirm revoke" : "Revoke"}
+          {confirm ? "Revoke and keep past clips" : "Revoke"}
         </Button>
       )}
     </div>

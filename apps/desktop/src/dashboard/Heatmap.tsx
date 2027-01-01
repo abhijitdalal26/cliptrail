@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { calendarMove } from "./navigation";
 import { addDays, format, startOfDay } from "date-fns";
 import { cx } from "../lib/cx";
 import { dayKey } from "../lib/format";
@@ -43,6 +44,8 @@ export function Heatmap({ counts, selected, onPick }: Props) {
 
   const CELL = 11;
   const GAP = 3;
+  const todayIndex = weeks.flat().filter((day) => !day.future).length - 1;
+  const [focus, setFocus] = useState<number | null>(null);
 
   return (
     <div className="select-none">
@@ -64,13 +67,26 @@ export function Heatmap({ counts, selected, onPick }: Props) {
         <div className="flex" style={{ gap: GAP }}>
           {weeks.map((col, w) => (
             <div key={w} className="flex flex-col" style={{ gap: GAP }}>
-              {col.map(({ date, key, future }) => {
+              {col.map(({ date, key, future }, d) => {
                 const n = counts.get(key) ?? 0;
+                const index = w * 7 + d;
+                const label = `${format(date, "EEE, MMM d, yyyy")} · ${n === 0 ? "No clips" : n === 1 ? "1 clip" : `${n} clips`}`;
                 return (
                   <button
                     key={key}
                     disabled={future}
-                    title={`${format(date, "EEE, MMM d")} · ${n === 0 ? "No clips" : n === 1 ? "1 clip" : `${n} clips`}`}
+                    title={label}
+                    data-day={index}
+                    aria-label={label}
+                    aria-pressed={selected === key}
+                    tabIndex={index === (focus ?? todayIndex) ? 0 : -1}
+                    onFocus={() => setFocus(index)}
+                    onKeyDown={(e) => {
+                      const next = calendarMove(index, e.key, todayIndex);
+                      if (next == null || e.nativeEvent.isComposing) return;
+                      e.preventDefault();
+                      document.querySelector<HTMLButtonElement>(`button[data-day="${next}"]`)?.focus();
+                    }}
                     onClick={() => onPick(date.getTime())}
                     className={cx(
                       "rounded-[3px] transition-[transform,box-shadow] duration-150",

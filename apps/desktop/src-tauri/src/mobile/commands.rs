@@ -30,11 +30,15 @@ pub async fn copy_clip(
     id: String,
     plain: bool,
     transform: Option<Transform>,
+    preview_only: Option<bool>,
 ) -> CmdResult<()> {
     let p = pipeline(&app)?;
     let args = blocking(move || {
         if let Some(t) = transform {
             let text = transformed_text(&p, &id, t)?;
+            guard("protecting text", || {
+                p.protect_derived_text([id.as_str()], &text)
+            })?;
             return Ok(WriteArgs {
                 text: Some(text),
                 ..Default::default()
@@ -46,23 +50,31 @@ pub async fn copy_clip(
         let sensitive = s.masked || s.kind == Kind::Sensitive;
         Ok(match s.kind {
             Kind::Image => {
-                let src = clip
-                    .image_path
-                    .clone()
-                    .or_else(|| s.thumb_path.clone())
-                    .ok_or_else(|| "The image isn't on this phone yet".to_string())?;
+                let src = if preview_only.unwrap_or(false) {
+                    s.thumb_path.clone()
+                } else {
+                    clip.image_path.clone()
+                }
+                .ok_or_else(|| "The image isn't on this phone yet".to_string())?;
                 let out = guard("preparing the image", || {
-                    clipboard_copy_of(&p.config().data_dir, &id, &src)
+                    let png = clipd_core::read_image(src)?;
+                    clipd_core::imported::handoff(&p.config().data_dir, &png)
                 })?;
                 WriteArgs {
-                    image_path: Some(out.to_string_lossy().into_owned()),
+                    image_path: Some(out),
                     ..Default::default()
                 }
             }
-            Kind::File if !s.files.is_empty() => WriteArgs {
-                text: Some(s.files.join("\n")),
-                ..Default::default()
-            },
+            Kind::File if !s.files.is_empty() => {
+                let text = s.files.join("\n");
+                guard("protecting paths", || {
+                    p.protect_derived_text([id.as_str()], &text)
+                })?;
+                WriteArgs {
+                    text: Some(text),
+                    ..Default::default()
+                }
+            }
             _ => WriteArgs {
                 text: Some(clip.text.clone().unwrap_or_default()),
                 html: if plain { None } else { clip.html.clone() },
@@ -75,27 +87,6 @@ pub async fn copy_clip(
     bridge::call::<Value>(&app, "writeClipboard", args).await?;
     Ok(())
 }
-
-/// Stored images are encrypted, but the clipboard needs a readable file
-/// (shared by URI through the FileProvider, `res/xml/file_paths.xml`). Keep
-/// exactly one: the image currently being copied.
-fn clipboard_copy_of(
-    data_dir: &std::path::Path,
-    id: &str,
-    src: &str,
-) -> anyhow::Result<std::path::PathBuf> {
-    let dir = data_dir.join(CLIPBOARD_OUT_DIR);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
-    let png = clipd_core::read_image(src)?;
-    let name: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    let out = dir.join(format!("{name}.png"));
-    std::fs::write(&out, png)?;
-    Ok(out)
-}
-
-/// Under the data dir (Android `filesDir`). Must match `file_paths.xml`.
-const CLIPBOARD_OUT_DIR: &str = "clipboard-out";
 
 #[tauri::command]
 pub fn paste_clip(id: String, plain: bool, transform: Option<Transform>) -> CmdResult<()> {
@@ -149,6 +140,11 @@ pub async fn set_window_theme(app: AppHandle, dark: bool, panel: Option<bool>) {
 #[tauri::command]
 pub async fn android_status(app: AppHandle) -> CmdResult<Value> {
     bridge::call(&app, "status", json!({})).await
+}
+
+#[tauri::command]
+pub async fn android_set_capture_on_open(app: AppHandle, enabled: bool) -> CmdResult<Value> {
+    bridge::call(&app, "setCaptureOnOpen", json!({ "enabled": enabled })).await
 }
 
 #[tauri::command]
