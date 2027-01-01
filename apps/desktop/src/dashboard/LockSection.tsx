@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { IconLock as LockKeyhole } from "@tabler/icons-react";
 import { api, errorMessage, listen, type LockView } from "../lib/api";
-import { Button } from "../components/ui";
+import { Button, Switch } from "../components/ui";
 import { Row, Section } from "./SettingsDialog";
 
 type Mode = "idle" | "enable" | "change" | "disable";
@@ -11,6 +11,7 @@ type Mode = "idle" | "enable" | "change" | "disable";
  *  stolen-but-locked machine (or a backup of the data dir) stays unreadable. */
 export function LockSection() {
   const [lock, setLock] = useState<LockView | null>(null);
+  const [guard,setGuard]=useState(false);
   const [mode, setMode] = useState<Mode>("idle");
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -21,6 +22,7 @@ export function LockSection() {
   useEffect(() => {
     const load = () => void api.lockStatus().then(setLock).catch(() => undefined);
     load();
+    void api.privateSession().then(setGuard).catch(()=>{});
     return listen("settings-changed", load);
   }, []);
 
@@ -48,6 +50,7 @@ export function LockSection() {
       if (mode === "enable") await api.lockEnable(next);
       else if (mode === "change") await api.lockChange(current, next);
       else if (mode === "disable") await api.lockDisable(current);
+      if (mode === "disable") setGuard(false);
       reset();
     } catch (err) {
       setError(errorMessage(err));
@@ -61,6 +64,9 @@ export function LockSection() {
 
   return (
     <Section title="Security">
+      {lock.state === "unlocked" && <Row title="Private session" desc="Restart locked when you close or hide the dashboard or after about five minutes without interacting with ClipTrail. This stops capture and sync until unlock, clears drafts and ends assistant access. Enable again after unlocking.">
+        <Switch label="Private session" checked={guard} onChange={enabled=>void api.privateSession(enabled).then(setGuard).catch(e=>setError(errorMessage(e)))}/>
+      </Row>}
       <Row
         title="Passphrase lock"
         desc={

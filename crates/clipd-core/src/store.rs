@@ -86,6 +86,19 @@ const MIGRATIONS: &[&str] = &[
     // Reclassify long text with the full disclosure scan in migrate().
     "SELECT 1;",
     "ALTER TABLE clip_paths ADD COLUMN captured_digest BLOB;",
+    "CREATE TABLE IF NOT EXISTS copy_dates(
+        clip_pk INTEGER NOT NULL REFERENCES clips(pk) ON DELETE CASCADE,
+        copied_at INTEGER NOT NULL, PRIMARY KEY(clip_pk,copied_at)
+     ) WITHOUT ROWID;
+     CREATE INDEX IF NOT EXISTS copy_dates_time ON copy_dates(copied_at,clip_pk);
+     CREATE TRIGGER IF NOT EXISTS forget_copy_dates AFTER UPDATE OF masked ON clips
+       WHEN new.masked=1 BEGIN DELETE FROM copy_dates WHERE clip_pk=new.pk; END;",
+    "DROP VIEW visible_clips;
+     CREATE VIEW visible_clips AS SELECT * FROM clips WHERE pk NOT IN (
+       SELECT pk FROM clips WHERE expires_at IS NOT NULL
+       AND (masked=1 OR content_hash IN (SELECT content_hash FROM device_only))
+       AND expires_at <= CAST(unixepoch('subsec') * 1000 AS INTEGER)
+     );",
 ];
 
 const SCHEMA_V10: &str = r#"
@@ -501,13 +514,34 @@ impl Store {
                 terms = search_terms(expr);
                 query.search = terms
                     .iter()
-                    .position(|t| !t.starts_with('-') && !t.starts_with("ext:"))
+                    .position(|t| {
+                        !t.starts_with('-') && !t.starts_with("ext:") && t != "copies:all"
+                    })
                     .map(|i| terms.remove(i));
             }
         }
         let result = Self::list_on(&conn, &query, &terms);
         conn.progress_handler(0, None::<fn() -> bool>)?;
         result
+    }
+
+    /// Optional local capture timestamps. Never journal or duplicate a body.
+    pub fn record_copy_date(&self, id: &str, at: Millis) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute("INSERT OR IGNORE INTO copy_dates SELECT pk,?2 FROM visible_clips WHERE id=?1 AND masked=0 AND kind!='sensitive'",params![id,at])?;
+        tx.execute("DELETE FROM copy_dates WHERE clip_pk=(SELECT pk FROM clips WHERE id=?1)
+            AND copied_at IN (SELECT copied_at FROM copy_dates WHERE clip_pk=(SELECT pk FROM clips WHERE id=?1) ORDER BY copied_at DESC LIMIT -1 OFFSET 32)",[id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn copy_dates(&self, id: &str) -> Result<Vec<Millis>> {
+        let conn = self.conn();
+        let mut stmt=conn.prepare("SELECT copied_at FROM copy_dates d JOIN visible_clips c ON c.pk=d.clip_pk WHERE c.id=?1 AND c.masked=0 ORDER BY copied_at DESC LIMIT 32")?;
+        Ok(stmt
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Saved expressions live alongside encrypted history and never enter the sync journal.
@@ -550,7 +584,11 @@ impl Store {
         let mut args: Vec<Value> = Vec::new();
 
         anyhow::ensure!(terms.len() <= 16, "Use at most 16 extra terms");
+        let occurrences = terms.iter().any(|t| t == "copies:all");
         for term in terms {
+            if term == "copies:all" {
+                continue;
+            }
             sql.push_str(" AND c.masked=0 AND ");
             let value = if let Some(v) = term.strip_prefix('-') {
                 sql.push_str("NOT ");
@@ -590,11 +628,20 @@ impl Store {
             sql.push_str(" AND c.device_id = ?");
             args.push(Value::Text(dev.clone()));
         }
-        if let Some(from) = q.from {
+        if occurrences {
+            anyhow::ensure!(
+                q.from.is_some() || q.to.is_some(),
+                "Choose a date range for copies:all"
+            );
+            sql.push_str(" AND c.masked=0 AND c.pk IN (SELECT clip_pk FROM copy_dates WHERE copied_at >= ? AND copied_at < ?)");
+            args.push(Value::Integer(q.from.unwrap_or(i64::MIN)));
+            args.push(Value::Integer(q.to.unwrap_or(i64::MAX)));
+        }
+        if let Some(from) = q.from.filter(|_| !occurrences) {
             sql.push_str(" AND c.last_seen_at >= ?");
             args.push(Value::Integer(from));
         }
-        if let Some(to) = q.to {
+        if let Some(to) = q.to.filter(|_| !occurrences) {
             sql.push_str(" AND c.last_seen_at < ?");
             args.push(Value::Integer(to));
         }
@@ -824,7 +871,7 @@ impl Store {
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let trashed = conn.query_row("SELECT count(*) FROM trash", [], |r| r.get(0))?;
+        let trashed = conn.query_row("SELECT count(*) FROM trash WHERE expires_at IS NULL OR expires_at>unixepoch('subsec')*1000", [], |r| r.get(0))?;
         let by_device = conn
             .prepare(
                 "SELECT device_id, count(*) AS n FROM visible_clips GROUP BY device_id ORDER BY n DESC, device_id",
@@ -858,6 +905,27 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Local ordinary text only. A shared item must never be silently
+    /// converted to a sync deletion, or a secret given a longer lifetime.
+    pub fn set_local_deadline(
+        &self,
+        id: &str,
+        seen: Millis,
+        deadline: Option<Millis>,
+    ) -> Result<()> {
+        let now = crate::now_millis();
+        anyhow::ensure!(deadline.is_none_or(|d| d > now), "Choose a future time");
+        let changed = self.conn().execute(
+            "UPDATE clips SET expires_at=?1 WHERE id=?2 AND last_seen_at=?3
+            AND masked=0 AND kind IN ('text','link','contact','color','code')
+            AND (expires_at IS NULL OR expires_at>?4)
+            AND content_hash IN (SELECT content_hash FROM device_only)",
+            params![deadline, id, seen, now],
+        )?;
+        anyhow::ensure!(changed == 1, "Choose an unchanged, device-only text item");
+        Ok(())
+    }
+
     /// Delete clips whose expires_at <= now. Returns file paths to remove.
     pub fn prune_expired(&self, now: Millis) -> Result<Vec<String>> {
         Ok(self.prune_expired_counted(now)?.1)
@@ -869,7 +937,7 @@ impl Store {
         delete_returning_paths(
             &self.conn(),
             "DELETE FROM clips WHERE expires_at IS NOT NULL AND expires_at <= ?1
-             AND (masked = 1 OR (pinned = 0 AND collection_id IS NULL))
+             AND (masked = 1 OR (pinned = 0 AND collection_id IS NULL) OR content_hash IN (SELECT content_hash FROM device_only))
              RETURNING image_path, thumb_path",
             [now],
         )
@@ -1096,6 +1164,7 @@ pub(crate) fn retention_rows(
         conn,
         "DELETE FROM clips WHERE pk IN (
              SELECT pk FROM clips WHERE last_seen_at < ?1 AND pinned = 0 AND collection_id IS NULL
+             AND NOT (masked=0 AND expires_at IS NOT NULL AND content_hash IN (SELECT content_hash FROM device_only))
              ORDER BY last_seen_at LIMIT ?2
          ) RETURNING image_path, thumb_path",
         params![cutoff, limit],
@@ -1209,6 +1278,39 @@ mod tests {
             .into_iter()
             .map(|r| r.id)
             .collect()
+    }
+
+    #[test]
+    fn copy_dates_are_local_bounded_and_deleted_with_parent() {
+        let s = Store::open_in_memory().unwrap();
+        s.upsert(text_clip("fixture", "a sample", 500)).unwrap();
+        let head = s.journal_head().unwrap();
+        for t in 1..=40 {
+            s.record_copy_date("fixture", t).unwrap();
+        }
+        assert_eq!(
+            s.copy_dates("fixture").unwrap(),
+            (9..=40).rev().collect::<Vec<_>>()
+        );
+        let q = ListQuery {
+            search: Some("? copies:all sample".into()),
+            from: Some(10),
+            to: Some(15),
+            ..Default::default()
+        };
+        assert_eq!(
+            ids(&s.list_cancellable(&q, || false).unwrap()),
+            vec!["fixture"]
+        );
+        assert_eq!(head, s.journal_head().unwrap());
+        s.delete("fixture").unwrap();
+        assert_eq!(
+            s.conn()
+                .query_row("SELECT count(*) FROM copy_dates", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -1974,6 +2076,39 @@ mod tests {
         assert_eq!(store.ids_with_prefix("01%", 10).unwrap(), ["01%X"]);
         assert!(store.ids_with_prefix("01_", 10).unwrap().is_empty());
         assert_eq!(store.ids_with_prefix("", 2).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn local_deadline_is_independent_of_pin_and_never_extends_sensitive_items() {
+        let s = Store::open_in_memory().unwrap();
+        let now = crate::now_millis();
+        s.upsert(text_clip("local", "value", now)).unwrap();
+        assert!(
+            s.set_local_deadline("local", now, Some(now + 60000))
+                .is_err()
+        );
+        let hash = s.content_hash("local").unwrap().unwrap();
+        s.restrict_to_device(&hash).unwrap();
+        s.set_local_deadline("local", now, Some(now + 60000))
+            .unwrap();
+        assert_eq!(retention_rows(&s.conn(), now + 1, 20).unwrap().0, 0);
+        s.set_pinned("local", true).unwrap();
+        s.conn()
+            .execute("UPDATE clips SET expires_at=?1", [now - 1])
+            .unwrap();
+        assert!(s.get("local").unwrap().is_none());
+        assert!(s.set_local_deadline("local", now, None).is_err());
+        assert_eq!(s.prune_expired_counted(now).unwrap().0, 1);
+        let mut secret = text_clip("secret", "secret", now);
+        secret.masked = true;
+        secret.kind = Kind::Sensitive;
+        secret.expires_at = Some(now + 5000);
+        s.restrict_to_device(&secret.content_hash).unwrap();
+        s.upsert(secret).unwrap();
+        assert!(
+            s.set_local_deadline("secret", now, Some(now + 60000))
+                .is_err()
+        );
     }
 
     #[test]

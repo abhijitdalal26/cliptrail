@@ -62,6 +62,7 @@ pub fn spawn(app: AppHandle) {
             loop {
                 #[cfg(desktop)]
                 {
+                    crate::session::check_idle(&app);
                     let now = std::time::SystemTime::now();
                     if delayed(last_tick, now) {
                         // Reuse the existing maintenance tick. Do not disturb a healthy watcher.

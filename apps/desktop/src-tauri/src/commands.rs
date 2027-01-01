@@ -75,6 +75,27 @@ pub async fn list_clips(
 
 #[cfg(desktop)]
 #[tauri::command]
+pub fn local_deadline(
+    app: AppHandle,
+    id: String,
+    seen: i64,
+    deadline: Option<i64>,
+) -> CmdResult<()> {
+    let p = pipeline(&app)?;
+    plain(p.store().set_local_deadline(&id, seen, deadline))?;
+    notify_updated(&app);
+    Ok(())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub fn copy_dates(app: AppHandle, id: String) -> CmdResult<Vec<i64>> {
+    let p = pipeline(&app)?;
+    guard("copy dates", || p.store().copy_dates(&id))
+}
+
+#[cfg(desktop)]
+#[tauri::command]
 pub fn saved_searches(
     app: AppHandle,
     name: Option<String>,
@@ -206,6 +227,19 @@ pub async fn set_clip_collection(
     blocking(move || plain(p.store().set_collection(&id, collection_id.as_deref()))).await?;
     notify_updated(&app);
     Ok(())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn file_queue(
+    app: AppHandle,
+    items: Vec<(String, i64, i64)>,
+    collection: String,
+) -> CmdResult<Vec<String>> {
+    let p = pipeline(&app)?;
+    let filed = blocking(move || plain(p.store().file_queue(&items, &collection))).await?;
+    notify_updated(&app);
+    Ok(filed)
 }
 
 #[tauri::command]
@@ -987,6 +1021,7 @@ pub async fn lock_disable(app: AppHandle, passphrase: String) -> CmdResult<()> {
     let ks = core.keystore()?;
     blocking(move || clipd_sync::lock::disable(&*ks, &passphrase).map_err(|e| format!("{e:#}")))
         .await?;
+    crate::session::disable();
     let _ = app.emit("settings-changed", ());
     Ok(())
 }

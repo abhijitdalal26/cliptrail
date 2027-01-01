@@ -61,7 +61,7 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
   const [full, setFull] = useState<Clip | null>(null);
   const [tab, setTab] = useState<Tab>("details");
   const id = summary?.id;
-  const phones = useSyncView()?.phones ?? [];
+  const phones = useSyncView()?.phones?.filter(phone => phone.policy !== "off") ?? [];
   const remote = useRemoteFiles(summary, toast);
 
   useEffect(() => {
@@ -197,6 +197,8 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
                   : `${s.copy_count} times · first on ${shortDate(s.created_at)}`}
               </span>
             </Row>
+            {isTauri && !isAndroid && !s.masked && !trash && <CopyDates key={s.id+":"+s.copy_count} id={s.id} />}
+            {hasActions && isTauri && !isAndroid && <LocalDeadline key={s.id+":"+s.last_seen_at} summary={s} toast={toast} />}
             {clip?.html && <Row label="Format">Rich text</Row>}
             {s.expires_at && <Row label="Expires">in {untilLabel(s.expires_at)}</Row>}
             {trash && s.deleted_at && <Row label="Deleted">{fullDate(s.deleted_at)}</Row>}
@@ -594,6 +596,31 @@ export function CodeBlock({ code, lang }: { code: string; lang: string | null })
       </div>
     </div>
   );
+}
+
+function LocalDeadline({summary:s,toast}:{summary:ClipSummary;toast:(s:string)=>void}) {
+  const [date,setDate]=useState("");
+  const save=(deadline:number|null)=>void api.localDeadline(s.id,s.last_seen_at,deadline)
+    .then(()=>toast(deadline ? "Local deletion scheduled" : "Deadline cleared"),e=>toast(errorMessage(e)));
+  return <Row label="Device-only text"><details>
+    <summary>Schedule deletion</summary>
+    <p className="max-w-56">Only for text already restricted to this device. Delete at local time even if pinned or filed. Copies on other devices stay there.</p>
+    <input type="datetime-local" aria-label="Local deletion time" value={date} onChange={e=>setDate(e.target.value)}/>
+    <div><Button size="sm" disabled={!date || !Number.isFinite(Date.parse(date))} onClick={()=>save(Date.parse(date))}>Schedule</Button>
+    {s.expires_at && <Button size="sm" onClick={()=>save(null)}>Clear deadline</Button>}</div>
+  </details></Row>;
+}
+
+function CopyDates({id}:{id:string}) {
+  const [dates,setDates]=useState<number[]>([]);
+  useEffect(() => {
+    let active=true;
+    void api.copyDates(id).then(list=>{if(active)setDates(list);}).catch(()=>{});
+    return ()=>{active=false;};
+  },[id]);
+  if (!dates.length) return null;
+  return <Row label="Local captures"><details><summary>{dates.length} recorded</summary>
+    {dates.map(t=><div key={t}>{fullDate(t)}</div>)}</details></Row>;
 }
 
 function PhoneDestination({value, fail}: {value:string; fail:(e:unknown)=>void}) {

@@ -356,6 +356,31 @@ impl HubHandle {
         }
     }
 
+    /// Each selected-send phone has a separate encrypted database and log.
+    /// Restrict future appends only. Existing log entries remain deliverable.
+    pub fn phone_policy(&self) -> Result<String> {
+        anyhow::ensure!(crate::manual_space(self.space_id()), "Selected sends only");
+        let mode = self
+            .hub
+            .engine
+            .db
+            .get("phone_policy")?
+            .unwrap_or_else(|| "both".into());
+        Ok(match mode.as_str() {
+            "links" | "text" | "both" => mode,
+            _ => "off".into(),
+        })
+    }
+
+    pub fn set_phone_policy(&self, mode: &str) -> Result<()> {
+        anyhow::ensure!(
+            crate::manual_space(self.space_id())
+                && matches!(mode, "links" | "text" | "both" | "off"),
+            "Invalid phone policy"
+        );
+        self.hub.engine.db.set("phone_policy", mode)
+    }
+
     /// Append only the selected text to this phone's encrypted log.
     pub fn send_clip(&self, source_data_dir: &std::path::Path, clip_id: &str) -> Result<()> {
         self.send_selection(source_data_dir, clip_id, None)
@@ -410,9 +435,20 @@ impl HubHandle {
         } else {
             original
         };
+        let kind = clipd_core::classify_text(&text).kind;
         anyhow::ensure!(
-            clipd_core::classify_text(&text).kind != clipd_core::Kind::Sensitive,
+            kind != clipd_core::Kind::Sensitive,
             "Sensitive clips cannot be sent"
+        );
+        let link = kind == clipd_core::Kind::Link;
+        anyhow::ensure!(
+            match self.phone_policy()?.as_str() {
+                "both" => true,
+                "links" => link && text.split_whitespace().count() == 1,
+                "text" => !link,
+                _ => false,
+            },
+            "This phone does not allow this type of selection. Check Devices."
         );
         anyhow::ensure!(
             !text.is_empty() && text.len() <= crate::MAX_MANUAL_TEXT_BYTES,
@@ -434,7 +470,7 @@ impl HubHandle {
         );
         let event = Event::ClipAdded(Box::new(ClipAdded {
             hash: crate::crypto::b64(&hash),
-            kind: if clipd_core::classify_text(&text).kind == clipd_core::Kind::Link {
+            kind: if link {
                 clipd_core::Kind::Link
             } else {
                 clipd_core::Kind::Text
@@ -450,11 +486,9 @@ impl HubHandle {
             copy_count: 1,
             image: None,
         }));
-        if let Some(env) =
-            crate::hub_append(engine, &crate::engine::LocalEvent { event, blob: None })?
-        {
-            let _ = self.hub.tx.send(HubMsg::Event(env.seq));
-        }
+        let env = crate::hub_append(engine, &crate::engine::LocalEvent { event, blob: None })?
+            .context("No new transfer queued. Check the selection size or try again.")?;
+        let _ = self.hub.tx.send(HubMsg::Event(env.seq));
         Ok(())
     }
 

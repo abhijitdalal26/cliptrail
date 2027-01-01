@@ -4,6 +4,7 @@ import { Modal } from "../components/Modal";
 import { Button, IconButton } from "../components/ui";
 import { api, errorMessage } from "../lib/api";
 import { canQueue, moveInQueue } from "../lib/queue";
+import { useCollections } from "../lib/collections";
 import { toast } from "../lib/toast";
 
 interface Props {
@@ -16,16 +17,31 @@ interface Props {
 export function QueueDialog({ ids, onChange, shortcut, onClose }: Props) {
   const [separator, setSeparator] = useState("\n");
   const [busy, setBusy] = useState(false);
+  const collections = useCollections();
+  const [collection, setCollection] = useState("");
+  const [versions, setVersions] = useState<[string,number,number][]>([]);
   const [labels, setLabels] = useState(new Map<string, string>());
   useEffect(() => {
     let active = true;
+    setVersions([]);
     void Promise.all(ids.map(async (id) => {
       const clip = await api.getClip(id).catch(() => null);
-      return [id, clip && canQueue(clip) ? clip.preview.slice(0, 80) : "Unavailable"] as const;
-    })).then((items) => { if (active) setLabels(new Map(items)); });
+      return [id, clip && canQueue(clip) ? clip : null] as const;
+    })).then((items) => { if (active) {
+      setLabels(new Map(items.map(([id,c]) => [id,c ? c.preview.slice(0,80) : "Unavailable"])));
+      setVersions(items.flatMap(([id,c]) => c && !c.collection_id && !c.pinned ? [[id,c.last_seen_at,c.copy_count] as [string,number,number]] : []));
+    } });
     return () => { active = false; };
   }, [ids]);
 
+  const file = async () => {
+    setBusy(true);
+    try {
+      const filed = new Set(await api.fileQueue(versions,collection));
+      toast(`Filed ${filed.size} · Skipped ${ids.length-filed.size}. Reopen the queue to review changes.`);
+    } catch(e) { toast({message:errorMessage(e),tone:"error"}); }
+    finally { setBusy(false); }
+  };
   const join = async () => {
     setBusy(true);
     try {
@@ -59,6 +75,14 @@ export function QueueDialog({ ids, onChange, shortcut, onClose }: Props) {
             </li>
           ))}
         </ol>
+        {collections.length > 0 && <div className="space-y-2">
+          <p>File unassigned items in a collection. This keeps them past normal cleanup and can share them with approved assistants. Changed, protected and previously filed items are skipped.</p>
+          <select aria-label="Queue collection" value={collection} onChange={e => setCollection(e.target.value)} disabled={busy}>
+            <option value="">Choose collection</option>
+            {collections.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          <Button size="sm" disabled={busy || !collection || !versions.length} onClick={() => void file()}>File up to {versions.length} items</Button>
+        </div>}
         <p>Joined text can appear in clipboard history under your normal capture settings. The queue clears on lock or quit.</p>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="danger" disabled={busy} onClick={() => { onChange([]); onClose(); }}>Clear queue</Button>

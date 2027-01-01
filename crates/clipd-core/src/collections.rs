@@ -244,6 +244,33 @@ impl Store {
         Ok(())
     }
 
+    /// File only the unassigned, unchanged entries from an explicit queue.
+    pub fn file_queue(
+        &self,
+        items: &[(String, i64, i64)],
+        collection: &str,
+    ) -> Result<Vec<String>> {
+        anyhow::ensure!((1..=20).contains(&items.len()), "Choose up to 20 clips");
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        anyhow::ensure!(
+            live_state(&tx, collection)?.is_some(),
+            "Collection unavailable"
+        );
+        let mut filed = Vec::new();
+        for (id, seen, count) in items {
+            if tx.execute("UPDATE clips SET collection_id=?1 WHERE id=?2 AND last_seen_at=?3 AND copy_count=?4
+                AND collection_id IS NULL AND masked=0 AND expires_at IS NULL AND pinned=0
+                AND kind IN ('text','link','code','color','contact')
+                AND NOT EXISTS (SELECT 1 FROM device_only d WHERE d.content_hash=clips.content_hash)",
+                params![collection,id,seen,count])?==1 {
+                filed.push(id.clone());
+            }
+        }
+        tx.commit()?;
+        Ok(filed)
+    }
+
     /// Set the collection of the clip with this hash, from sync (not
     /// journaled). Returns its id, or None when no (unmasked) clip has the
     /// hash. The collection may not have arrived yet; lists only show live
@@ -498,6 +525,41 @@ mod tests {
             name: name.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn bulk_filing_checks_reviewed_versions_and_membership() {
+        let (p, dir) = pipeline();
+        let work = p.create_collection(fields("Work")).unwrap();
+        let other = p.create_collection(fields("Other")).unwrap();
+        let reviewed: Vec<_> = ["first", "second", "third", "fourth"]
+            .iter()
+            .map(|body| {
+                let id = text(&p, body);
+                let row = p.store().get(&id).unwrap().unwrap().summary;
+                (id, row.last_seen_at, row.copy_count)
+            })
+            .collect();
+        text(&p, "second");
+        p.store()
+            .set_collection(&reviewed[2].0, Some(&other.id))
+            .unwrap();
+        p.store().set_pinned(&reviewed[3].0, true).unwrap();
+        text(&p, "new arrival");
+        assert_eq!(
+            p.store().file_queue(&reviewed, &work.id).unwrap(),
+            vec![reviewed[0].0.clone()]
+        );
+        assert!(
+            p.store()
+                .file_queue(&reviewed, &work.id)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(p.store().collection(&other.id).unwrap().unwrap().count, 1);
+        assert_eq!(p.store().collection(&work.id).unwrap().unwrap().count, 1);
+        drop(p);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -191,6 +191,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </Section>
 
         <Section title="Privacy">
+          <Row title="Remember local copy dates" desc="Keep up to 32 desktop capture times per item. Turning this off stops new entries. Dates disappear with their item. Choose a date filter and search for ? copies:all to include past captures." error={errors.dates}>
+            <Switch label="Remember local copy dates" checked={s.keep_copy_dates} onChange={(v) => void save({keep_copy_dates:v}, "dates")} />
+          </Row>
           <Row title="Record text only" desc="Ignore image and file captures on this desktop. Existing history stays available." error={errors.textOnly}>
             <Switch label="Record text only" checked={s.text_only} onChange={(v) => void save({ text_only: v }, "textOnly")} />
           </Row>

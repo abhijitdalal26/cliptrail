@@ -13,6 +13,8 @@
 
 **New in v0.2.1.** Open **Settings → Devices → Connect phone** to sync eligible existing history and new clips in both directions with end-to-end encryption. Paired devices reconnect automatically on your local network.
 
+**Development branch warning.** This branch upgrades local databases to schema 14. Older builds cannot reopen an upgraded profile. Use a separate `CLIPTRAIL_DATA_DIR` for testing and keep a backup before using a newer build with real history.
+
 ## Install or build from source
 
 Start at [ClipTrail releases on GitHub](https://github.com/abhijitdalal26/cliptrail/releases). Check the owner **abhijitdalal26** and repository **cliptrail** before opening an asset. Choose a published release for your platform. Development builds in Actions are for testing.

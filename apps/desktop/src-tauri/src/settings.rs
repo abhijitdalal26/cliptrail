@@ -63,6 +63,7 @@ pub struct Settings {
     pub skip_next: bool,
     pub withheld: bool,
     pub text_only: bool,
+    pub keep_copy_dates: bool,
     pub fixed_reuse_order: bool,
     /// Run the LAN sync hub so paired devices share history.
     pub sync_enabled: bool,
@@ -106,6 +107,7 @@ impl Default for Settings {
             skip_next: false,
             withheld: false,
             text_only: false,
+            keep_copy_dates: false,
             fixed_reuse_order: false,
             sync_enabled: true,
             sync_port: clipd_sync::DEFAULT_PORT,

@@ -1186,7 +1186,13 @@ async fn manual_phone_receives_only_explicit_sends() {
     ] {
         assert!(hub.send_selection(&root.0, &note, Some(bad)).is_err());
     }
+    hub.set_phone_policy("off").unwrap();
+    assert!(hub.send_clip(&root.0, &id).is_err());
+    hub.set_phone_policy("links").unwrap();
+    assert!(hub.send_clip(&root.0, &note).is_err());
     hub.send_clip(&root.0, &id).unwrap();
+    hub.set_phone_policy("text").unwrap();
+    assert!(hub.send_clip(&root.0, &id).is_err());
     hub.send_selection(&root.0, &note, Some((body, revision, "this selection")))
         .unwrap();
     assert_eq!(other_hub.status().unwrap().head_seq, 0);
@@ -1206,6 +1212,8 @@ async fn manual_phone_receives_only_explicit_sends() {
         .await
         .unwrap();
     let receiver = start_client(&phone.0, &phone_keys);
+    assert_eq!(restarted.phone_policy().unwrap(), "text");
+    assert!(restarted.send_clip(&root.0, &id).is_err());
     wait("queued link delivered", || {
         find(&mobile, "https://example.org/selected").is_some()
     })

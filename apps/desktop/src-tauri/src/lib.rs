@@ -23,6 +23,8 @@ mod mobile;
 mod ocr;
 #[cfg(desktop)]
 mod reuse;
+#[cfg(desktop)]
+mod session;
 mod settings;
 #[cfg(desktop)]
 mod shortcuts;
@@ -207,7 +209,12 @@ pub fn run() {
             commands::copy_clip,
             commands::copy_joined,
             commands::copy_draft,
+            session::private_session,
+            session::session_activity,
             commands::saved_searches,
+            commands::copy_dates,
+            commands::local_deadline,
+            commands::file_queue,
             commands::paste_clip,
             commands::transform_clip,
             commands::clip_actions,
@@ -254,6 +261,7 @@ pub fn run() {
             sync::phone_revoke,
             sync::phone_cancel_offer,
             sync::phone_send,
+            sync::phone_policy,
             sync::sync_create_offer,
             sync::sync_cancel_offer,
             sync::sync_revoke,
@@ -398,7 +406,9 @@ fn on_raw_clip(app: &AppHandle, raw: RawClip) {
         return;
     }
     let mut raw = raw;
-    if raw.source_app.as_deref().is_some_and(is_own_exe) {
+    let own = raw.source_app.as_deref().is_some_and(is_own_exe);
+    let copied_at = raw.captured_at;
+    if own {
         // Our own write-back coming round. A plain write-back bumps the
         // existing clip; `None` keeps its original source app. Transformed
         // text is new content, credited to ClipTrail.
@@ -431,6 +441,12 @@ fn on_raw_clip(app: &AppHandle, raw: RawClip) {
                 &outcome
             {
                 tracing::debug!(%id, kind = kind.as_str(), "clip ingested");
+                if settings.keep_copy_dates
+                    && !own
+                    && p.store().record_copy_date(id, copied_at).is_err()
+                {
+                    tracing::warn!("Could not record local copy date");
+                }
                 #[cfg(any(windows, target_os = "linux"))]
                 if let Some((w, h, rgba, permit)) = shot {
                     link_screenshot(app.clone(), id.clone(), w, h, rgba, permit);

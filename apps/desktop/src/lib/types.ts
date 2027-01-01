@@ -142,6 +142,7 @@ export interface Settings {
   /** Strip tracking parameters from copied links before they are stored. */
   clean_links: boolean;
   text_only: boolean;
+  keep_copy_dates:boolean;
   fixed_reuse_order: boolean;
   device_only: boolean;
   /** Run the LAN sync hub (changed through syncApi.setEnabled). */

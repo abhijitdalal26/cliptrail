@@ -124,6 +124,11 @@ export const api = {
   setAutostart: (enabled: boolean) => call<void>("set_autostart", { enabled }),
   /** Quit the app (desktop); the way out when the tray icon is hidden. */
   quitApp: () => call<void>("quit_app"),
+  fileQueue: (items:[string,number,number][],collection:string) => call<string[]>("file_queue",{items,collection}),
+  localDeadline: (id:string,seen:number,deadline:number|null) => call<void>("local_deadline",{id,seen,deadline}),
+  privateSession: (enabled?:boolean) => call<boolean>("private_session",{enabled}),
+  sessionActivity: () => call<void>("session_activity"),
+  copyDates: (id:string) => call<number[]>("copy_dates",{id}),
   savedSearches: (name?: string, expression?: string) => call<[string,string][]>("saved_searches", { name, expression }),
   copyDraft: (id: string, original: string, revision: number, draft: string) => call<void>("copy_draft", { id, original, revision, draft }),
   skipNext: (armed: boolean) => call<void>("skip_next_copy", { armed }),

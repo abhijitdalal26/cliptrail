@@ -119,7 +119,12 @@ a restore destination, then reopens the restored history in another process.
 - D34 reviews explicit phone, email and web destinations on Android. Map intents and physical phone testing remain open. D35 adds text direction detection and local week starts where the runtime supports them. Translation and full RTL layout remain open.
 - D36 adds a [synthetic trial protocol and scorecard](scorecard.md). Hardware measurements remain open.
 - D37 documents the official release route and installer checks. Verified publisher names, localized prompt captures and first-time user trials remain open.
-- D12–13, D15, D17–18, D21, D23, D26–28, D31 and D33 still require implementation or validation.
+- D12 applies a future-send policy to each dedicated selected-send phone log. Changing it cannot recall queued events. Shared two-way history does not have per-recipient filters. D13 only reports new queue entries, with no delivery or removal receipts.
+- D28 can file an explicit queue in an existing collection. It skips changed, pinned, masked, expiring, device-only and already filed records.
+- D18 supports local deadlines for already device-only ordinary text. A deadline overrides pin and collection protection and prevents earlier age pruning. Read-time filtering precedes periodic physical deletion. Already rendered data may remain on screen until refresh. Bulk deadline review remains open.
+- D23 optionally records up to 32 local capture timestamps per item. Date filters with `? copies:all` search these timestamps. Sources that cannot be identified can still include reuse. Versions 13 and 14 of the local schema require this build or newer after upgrade. Use a disposable profile for development.
+- D15 offers a per-session restart into the existing passphrase lock on dashboard close, shortcut hide or about five minutes of UI inactivity. It interrupts sync and clears drafts. Native preview concealment, assistive technology and physical restart checks remain unverified.
+- D17, D21, D26–27, D31 and D33 still require implementation or validation.
 
 ## Remaining checks before a release
 

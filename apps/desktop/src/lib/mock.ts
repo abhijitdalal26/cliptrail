@@ -665,6 +665,7 @@ const mockSettings: SettingsView = {
     picker_location: "monitor",
     clean_links: false,
     text_only: false,
+    keep_copy_dates:false,
     fixed_reuse_order: false,
     auto_update_check: null,
     show_tray_icon: true,

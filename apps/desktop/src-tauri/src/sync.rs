@@ -73,6 +73,7 @@ pub fn start_if_enabled(app: &AppHandle) {
 
 #[derive(Serialize)]
 struct Phone {
+    policy: String,
     online: bool,
     last_seen: Option<i64>,
     pair_id: String,
@@ -90,6 +91,7 @@ fn phones(sync: &SyncState) -> CmdResult<Vec<Phone>> {
             .filter(|d| !d.is_self && d.revoked_at.is_none())
         {
             phones.push(Phone {
+                policy: hub.phone_policy().map_err(|_| "Cannot read phone policy")?,
                 online: device.online,
                 last_seen: device.last_seen,
                 pair_id: pair_id.clone(),
@@ -186,6 +188,16 @@ pub async fn phone_cancel_offer(app: AppHandle) {
     let sync = app.state::<SyncState>();
     let _guard = sync.op.lock().await;
     close_pending_phone(&sync).await;
+}
+
+#[tauri::command]
+pub fn phone_policy(app: AppHandle, pair_id: String, policy: String) -> CmdResult<()> {
+    let sync = app.state::<SyncState>();
+    let hubs = lock(&sync.manual);
+    hubs.get(&pair_id)
+        .ok_or("Phone is no longer paired")?
+        .set_phone_policy(&policy)
+        .map_err(|_| "Could not save phone policy".into())
 }
 
 #[tauri::command]

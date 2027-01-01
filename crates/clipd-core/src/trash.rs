@@ -113,7 +113,7 @@ impl Store {
             (None, _) => ("", &args[..1]),
         };
         let sql = format!(
-            "SELECT {SUMMARY_COLS}, c.deleted_at FROM trash c \
+            "SELECT {SUMMARY_COLS}, c.deleted_at FROM (SELECT * FROM trash WHERE expires_at IS NULL OR expires_at>unixepoch('subsec')*1000) c \
              {cursor} ORDER BY c.deleted_at DESC, c.id DESC LIMIT ?1"
         );
         let conn = self.conn();
@@ -130,7 +130,7 @@ impl Store {
     /// A clip in the trash, in full.
     pub fn get_trashed(&self, id: &str) -> Result<Option<Clip>> {
         let sql = format!(
-            "SELECT {SUMMARY_COLS}, c.text, c.html, c.image_path FROM trash c WHERE c.id = ?1"
+            "SELECT {SUMMARY_COLS}, c.text, c.html, c.image_path FROM trash c WHERE c.id = ?1 AND (expires_at IS NULL OR expires_at>unixepoch('subsec')*1000)"
         );
         Ok(self
             .conn()
@@ -148,7 +148,7 @@ impl Store {
     pub fn trash_count(&self) -> Result<i64> {
         Ok(self
             .conn()
-            .query_row("SELECT count(*) FROM trash", [], |r| r.get(0))?)
+            .query_row("SELECT count(*) FROM trash WHERE expires_at IS NULL OR expires_at>unixepoch('subsec')*1000", [], |r| r.get(0))?)
     }
 }
 
@@ -199,7 +199,7 @@ impl Pipeline {
             let mut conn = store.conn();
             let tx = conn.transaction()?;
             let Some(hash): Option<Vec<u8>> = tx
-                .query_row("SELECT content_hash FROM trash WHERE id = ?1", [id], |r| {
+                .query_row("SELECT content_hash FROM trash WHERE id = ?1 AND (expires_at IS NULL OR expires_at>unixepoch('subsec')*1000)", [id], |r| {
                     r.get(0)
                 })
                 .optional()?
@@ -259,7 +259,11 @@ impl Pipeline {
     /// Purge clips trashed more than [`TRASH_KEEP_MS`] ago.
     pub fn purge_old_trash(&self) -> Result<()> {
         let cutoff = crate::now_millis() - TRASH_KEEP_MS;
-        let files = purge_where(self.store(), "deleted_at < ?1", cutoff.into())?;
+        let files = purge_where(
+            self.store(),
+            "deleted_at < ?1 OR expires_at<=unixepoch('subsec')*1000",
+            cutoff.into(),
+        )?;
         remove_files(&files);
         Ok(())
     }

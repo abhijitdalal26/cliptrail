@@ -81,7 +81,7 @@ export interface RelayHello {
 }
 
 export interface SyncView {
-  phones?: { pair_id: string; device_id: string; name: string; online: boolean; last_seen: Millis | null }[];
+  phones?: { policy: string; pair_id: string; device_id: string; name: string; online: boolean; last_seen: Millis | null }[];
   enabled: boolean;
   port: number;
   status: SyncStatus;
@@ -143,6 +143,7 @@ export const syncApi = {
   reconnect: () => call<SyncView>("sync_reconnect"),
   cancelPhoneOffer: () => call<void>("phone_cancel_offer"),
   createPhoneOffer: () => call<OfferView>("phone_create_offer"),
+  phonePolicy: (pairId:string,policy:string) => call<void>("phone_policy",{pairId,policy}),
   sendPhone: (pairId: string, clipId: string, original: string, revision: number, selection: string) => call<void>("phone_send", { pairId, clipId, original, revision, selection }),
   revokePhone: (pairId: string, deviceId: string) => call<void>("phone_revoke", { pairId, deviceId }),
   createOffer: () => call<OfferView>("sync_create_offer"),

@@ -67,7 +67,14 @@ export function DevicesSection() {
       <h3 className="mb-2 px-1 text-[11px] font-semibold tracking-[0.05em] text-fg-3 uppercase">Devices</h3>
       <div className="divide-y divide-[var(--border)] overflow-visible rounded-xl border border-line bg-panel">
         {view.phones?.map((phone) => (
-          <Row key={phone.pair_id} title={phone.name} desc={`${phone.online ? "Online now" : `Last seen ${ago(phone.last_seen)}`} · Selected clips only. Use Send in the preview of a text clip or link.`}>
+          <Row key={phone.pair_id} title={phone.name} desc={`${phone.online ? "Online now" : `Last seen ${ago(phone.last_seen)}`} · Computer to phone. Applies to future selections. Queued items can still arrive.`}>
+            <select aria-label={"Future sends to " + phone.name} value={phone.policy} disabled={busy}
+              onChange={e => void run(() => syncApi.phonePolicy(phone.pair_id, e.target.value))}>
+              <option value="both">Text and links</option>
+              <option value="text">Text only</option>
+              <option value="links">Links only</option>
+              <option value="off">Pause sends</option>
+            </select>
             <Button size="sm" onClick={() => void run(() => syncApi.revokePhone(phone.pair_id, phone.device_id))}>Revoke</Button>
           </Row>
         ))}

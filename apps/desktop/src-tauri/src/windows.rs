@@ -80,6 +80,7 @@ pub fn create_windows(app: &AppHandle, start_hidden: bool) -> tauri::Result<()> 
         if let WindowEvent::CloseRequested { api, .. } = e {
             api.prevent_close();
             let _ = main_handle.hide();
+            crate::session::conceal(main_handle.app_handle());
             let _ = main_handle.emit_to(MAIN, "dashboard-hidden", ());
         }
     });
@@ -149,6 +150,9 @@ pub fn set_theme(app: &AppHandle, dark: bool) {
 }
 
 pub fn show_dashboard(app: &AppHandle) {
+    if crate::session::closing() {
+        return;
+    }
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.unminimize();
         let _ = w.show();
@@ -164,6 +168,7 @@ pub fn toggle_dashboard(app: &AppHandle) {
         if visible && focused {
             let _ = w.hide();
             let _ = w.emit_to(MAIN, "dashboard-hidden", ());
+            crate::session::conceal(app);
         } else {
             show_dashboard(app);
         }
@@ -212,6 +217,9 @@ pub fn toggle_picker(app: &AppHandle, mode: PickerMode, anchor: Option<Rect>) {
     };
     let state = app.state::<AppState>();
 
+    if crate::session::closing() {
+        return;
+    }
     if w.is_visible().unwrap_or(false) {
         hide_picker(app);
         return;
