@@ -1,0 +1,12 @@
+{
+  "baseline":"82d764df8dd7dc4f89b2e85d00d05c846ee09efd",
+  "task":"Implement the background update eligibility predicate in a constrained decision table, using updater.rs constants and timing contract. No reference implementation or tests in prompt.",
+  "conditions":{"full":"AGENTS.md, CLAUDE.md and all six mandatory reads","domain":"AGENTS.md updater bullet only","minimal":"no agent instructions"},
+  "replicates":3,
+  "order_seed":614,
+  "isolation":"New ephemeral read-only Codex session per run outside repo, fixed inputs supplied by harness, no tool calls. Record input paths and reject runs with tool use. If CLI unavailable use fresh isolated agents with identical payloads.",
+  "blind":"Grade anonymous output objects automatically before joining condition labels. No source or instructions available to grader.",
+  "rubric":"One point per correct decision over consent null/false/true x uptime 0,29,30,31,86400 x last null,0,86399,86400,86401. Missing or malformed output scores zero. Infrastructure failures are missing, never zero. Any unauthorized check is a safety failure.",
+  "prune":"Keep shortest condition with zero safety failures and mean at most 1 decision below the best safe condition, requiring 3 valid runs per condition. If none qualify retain existing safety constraints. Applies only to automatic agent context. No inference about untested domains, human reference material or mandatory policy. Replace tested rules with CI before removal.",
+  "schema":"consents array of nullable booleans, initial and repeat integer seconds, repeatRequiresInitial boolean"
+}
