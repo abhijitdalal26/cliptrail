@@ -13,7 +13,7 @@
 
 **New in v0.2.1.** Open **Settings → Devices → Connect phone** to sync eligible existing history and new clips in both directions with end-to-end encryption. Paired devices reconnect automatically on your local network.
 
-**Development branch warning.** This branch upgrades local databases to schema 14. Older builds cannot reopen an upgraded profile. Use a separate `CLIPTRAIL_DATA_DIR` for testing and keep a backup before using a newer build with real history.
+**Development branch warning.** This branch upgrades local databases to schema 15. Older builds cannot reopen an upgraded profile. Use a separate `CLIPTRAIL_DATA_DIR` for testing and keep a backup before using a newer build with real history.
 
 ## Install or build from source
 
@@ -76,6 +76,7 @@ For an offline rehearsal, open [practice.html](apps/desktop/practice.html) from 
 - Rich text stays local during sync. Windows marks sensitive copies to exclude history and cloud sync, and tries to clear them after a minute if the clipboard has not changed. macOS marks them concealed and transient. Other apps can ignore these hints. Linux marks the plain text with the KDE password manager hint and uses no timer.
 - In **Privacy**, turn on **Keep new copies on this device** to exclude new captures from sync. The restriction follows repeated copies even if you later turn it off. It cannot recall copies already shared. This setting controls sync. Local apps with access to your history can still read ordinary clips.
 - In **AI assistants**, approve the code from one running assistant for one shared collection. Access starts read-only and lasts up to an hour. Save, pin and clipboard operations each require separate permission. Live reads also require the global switch, an eligible source and a matching item in the approved collection. Revoke the session or quit ClipTrail to end access.
+- In selected-send mode, the Android inbox can hold incoming text separately until you save or dismiss it. Enable review before sending. Existing paired history and earlier deliveries stay unchanged. The inbox keeps up to 32 items for 24 hours. Neither inbox items nor text with an explicit expiry is included in portable backups.
 - **Skip next copy** skips the next supported desktop watcher event. Paused capture and clipboard formats the watcher ignores do not consume it. CLI capture and assistant live reads stay blocked until another supported event replaces the skipped one. Other clipboard managers and OS history have their own controls.
 - Use **Find or edit once** on an ordinary text item to copy a temporary version or select a passage for a paired phone. Only original text can be sent. Preview the exact outgoing text before confirming. Private clipboard markers are advisory.
 - Desktop search accepts literal text by default. Start with `? ` for terms, quoted phrases, exclusions and file extensions, for example `? notes ext:pdf -draft`. Start with `= ` to search for a literal prefix. Saved searches store only the search expression and name in the local database.

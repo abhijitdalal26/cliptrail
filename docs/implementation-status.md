@@ -122,9 +122,14 @@ a restore destination, then reopens the restored history in another process.
 - D12 applies a future-send policy to each dedicated selected-send phone log. Changing it cannot recall queued events. Shared two-way history does not have per-recipient filters. D13 only reports new queue entries, with no delivery or removal receipts.
 - D28 can file an explicit queue in an existing collection. It skips changed, pinned, masked, expiring, device-only and already filed records.
 - D18 supports local deadlines for already device-only ordinary text. A deadline overrides pin and collection protection and prevents earlier age pruning. Read-time filtering precedes periodic physical deletion. Already rendered data may remain on screen until refresh. Bulk deadline review remains open.
-- D23 optionally records up to 32 local capture timestamps per item. Date filters with `? copies:all` search these timestamps. Sources that cannot be identified can still include reuse. Versions 13 and 14 of the local schema require this build or newer after upgrade. Use a disposable profile for development.
+- D23 optionally records up to 32 local capture timestamps per item. Date filters with `? copies:all` search these timestamps. Sources that cannot be identified can still include reuse. Versions 13–15 of the local schema require this build or newer after upgrade. Use a disposable profile for development.
 - D15 offers a per-session restart into the existing passphrase lock on dashboard close, shortcut hide or about five minutes of UI inactivity. It interrupts sync and clears drafts. Native preview concealment, assistive technology and physical restart checks remain unverified.
-- D17, D21, D26–27, D31 and D33 still require implementation or validation.
+- D17 counts database files, managed originals and thumbnails. A desktop soft threshold stops subsequent image capture after measurement. It excludes exports and synced file caches. Protected byte estimates, per-kind ages and exact hard limits remain open.
+- D21 is opt-in for selected-send phones. Encrypted inbox bodies are limited to 32 entries and 24 hours. Dismissal keeps a bounded encrypted replay marker. Saving to history can include an item in a future two-way pairing.
+- D26 supports plain-text preferences by executable on Windows with Alt+Enter for the original format once. Unknown Windows destinations fall back to copying. App names are kept in local settings.
+- D27 adds copy-only named favorites to the tray. Up to ten eligible aliases among the latest 50 pinned items appear. Dedicated global slot shortcuts remain open.
+- D31 identifies bounded tab-separated text and explains formatting loss. Rich spreadsheet and RTF round trips still need work.
+- D33 suggests local views by kind or app. Preview before saving. Several views can match one clip without changing collections, pinning or sharing. Independent multi-label assignment remains open.
 
 ## Remaining checks before a release
 

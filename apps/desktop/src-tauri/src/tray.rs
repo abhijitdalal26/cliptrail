@@ -101,6 +101,28 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
         }
         "quit" => app.exit(0),
         other => {
+            if let Some(id) = other.strip_prefix("favorite:")
+                && let Ok(p) = state.pipeline()
+            {
+                let id = id.to_owned();
+                std::thread::spawn(move || {
+                    if let Ok(Some(c)) = p.store().get(&id)
+                        && c.summary.pinned
+                        && !c.summary.masked
+                        && c.summary.expires_at.is_none()
+                        && !matches!(c.summary.kind, Kind::Sensitive | Kind::Image | Kind::File)
+                        && let Some(text) = c.text
+                    {
+                        let _ = crate::reuse::write(&text, || {
+                            clipd_capture::write_clip(clipd_capture::WriteContent::Text {
+                                text: &text,
+                                html: None,
+                            })
+                        });
+                    }
+                });
+                return;
+            }
             if let Some(clip_id) = other.strip_prefix("recent:")
                 && let Ok(p) = state.pipeline()
             {
@@ -232,6 +254,43 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         Some(&settings.picker_shortcut),
     )?;
 
+    let favorites = state
+        .pipeline()
+        .ok()
+        .and_then(|p| {
+            p.store()
+                .list(&ListQuery {
+                    pinned_only: true,
+                    limit: Some(50),
+                    ..Default::default()
+                })
+                .ok()
+        })
+        .unwrap_or_default();
+    let named = favorites
+        .iter()
+        .filter(|c| {
+            c.alias.is_some()
+                && !c.masked
+                && c.expires_at.is_none()
+                && !matches!(c.kind, Kind::Sensitive | Kind::File | Kind::Image)
+        })
+        .take(10)
+        .map(|c| {
+            item(
+                app,
+                &format!("favorite:{}", c.id),
+                &c.alias.as_deref().unwrap_or_default().replace('&', "&&"),
+                None,
+            )
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let refs = named
+        .iter()
+        .map(|i| i as &dyn IsMenuItem<Wry>)
+        .collect::<Vec<_>>();
+    let favorite_menu =
+        Submenu::with_id_and_items(app, "favorites", "Named favorites", !refs.is_empty(), &refs)?;
     let recent_clips = recent(app);
     let recent_items: Vec<MenuItem<Wry>> = recent_clips
         .iter()
@@ -310,6 +369,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &open,
             &picker,
             &recent_menu,
+            &favorite_menu,
             &sep1,
             &skip,
             pause_or_resume.as_ref(),

@@ -99,6 +99,9 @@ const MIGRATIONS: &[&str] = &[
        AND (masked=1 OR content_hash IN (SELECT content_hash FROM device_only))
        AND expires_at <= CAST(unixepoch('subsec') * 1000 AS INTEGER)
      );",
+    "CREATE TABLE IF NOT EXISTS inbox_settings(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL);
+     CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,hash BLOB UNIQUE NOT NULL, body TEXT,revision INTEGER NOT NULL,received INTEGER NOT NULL);
+     CREATE INDEX IF NOT EXISTS inbox_age ON inbox(received);",
 ];
 
 const SCHEMA_V10: &str = r#"
@@ -515,7 +518,11 @@ impl Store {
                 query.search = terms
                     .iter()
                     .position(|t| {
-                        !t.starts_with('-') && !t.starts_with("ext:") && t != "copies:all"
+                        !t.starts_with('-')
+                            && !t.starts_with("ext:")
+                            && !t.starts_with("kind:")
+                            && !t.starts_with("source:")
+                            && t != "copies:all"
                     })
                     .map(|i| terms.remove(i));
             }
@@ -597,7 +604,15 @@ impl Store {
                 term
             };
             anyhow::ensure!(!value.is_empty(), "Missing search term");
-            if let Some(ext) = value.strip_prefix("ext:") {
+            if let Some(kind) = value.strip_prefix("kind:") {
+                anyhow::ensure!(Kind::parse(kind).is_some(), "Unknown clip type");
+                sql.push_str("c.kind=?");
+                args.push(Value::Text(kind.into()));
+            } else if let Some(app) = value.strip_prefix("source:") {
+                anyhow::ensure!(!app.is_empty(), "Missing source");
+                sql.push_str("coalesce(c.source_app,'')=?");
+                args.push(Value::Text(app.into()));
+            } else if let Some(ext) = value.strip_prefix("ext:") {
                 anyhow::ensure!(
                     !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()),
                     "Invalid extension"
@@ -1334,6 +1349,8 @@ mod tests {
         let expr = r#"? new "weekly notes" ext:pdf -draft"#;
         assert_eq!(ids(&find(expr)), vec!["file"]);
         assert!(find("? weekly -notes").is_empty());
+        assert_eq!(ids(&find("? kind:file source:notepad.exe")), vec!["file"]);
+        assert!(find("? kind:file source:other").is_empty());
         assert_eq!(ids(&find("= ? yesterday")), vec!["literal"]);
         assert_eq!(
             s.saved_searches(Some(("notes", Some(expr)))).unwrap()[0].1,

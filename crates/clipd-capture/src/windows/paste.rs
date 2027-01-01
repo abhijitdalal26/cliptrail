@@ -175,5 +175,8 @@ pub fn paste_into(target: ForeignWindow) -> Result<()> {
         key(VK_V, true),
         key(VK_CONTROL, true),
     ]);
+    if !is_foreground(hwnd) {
+        bail!("paste target changed");
+    }
     send(&inputs)
 }

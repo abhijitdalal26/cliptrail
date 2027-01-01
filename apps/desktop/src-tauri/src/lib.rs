@@ -30,6 +30,8 @@ mod settings;
 mod shortcuts;
 mod state;
 #[cfg(desktop)]
+mod storage;
+#[cfg(desktop)]
 mod sync;
 #[cfg(desktop)]
 mod tray;
@@ -209,6 +211,7 @@ pub fn run() {
             commands::copy_clip,
             commands::copy_joined,
             commands::copy_draft,
+            storage::storage_usage,
             session::private_session,
             session::session_activity,
             commands::saved_searches,
@@ -216,6 +219,7 @@ pub fn run() {
             commands::local_deadline,
             commands::file_queue,
             commands::paste_clip,
+            commands::picker_format,
             commands::transform_clip,
             commands::clip_actions,
             commands::hide_picker,
@@ -400,6 +404,12 @@ fn on_raw_clip(app: &AppHandle, raw: RawClip) {
     }
     let settings = state.settings();
     if reuse::suppress(&raw.content, settings.fixed_reuse_order) {
+        return;
+    }
+    if matches!(&raw.content, clipd_core::RawContent::Image { .. })
+        && storage::at_limit(settings.storage_limit_mb)
+    {
+        let _ = app.emit("image-budget", ());
         return;
     }
     if settings.text_only && !matches!(&raw.content, clipd_core::RawContent::Text { .. }) {

@@ -174,10 +174,10 @@ pub fn export(p: &Pipeline, mut out: impl Write, password: &str) -> Result<Repor
         frames.write(&mut out, &Record::Folder(folder), &[], &[])?;
         report.collections += 1;
     }
-    report.skipped=tx.query_row("SELECT count(*) FROM clips WHERE masked=1 OR kind='sensitive' OR (kind='file' AND files<>'[]')",[],|r|r.get::<_,i64>(0))?.try_into()?;
+    report.skipped=tx.query_row("SELECT count(*) FROM clips WHERE expires_at IS NOT NULL OR masked=1 OR kind='sensitive' OR (kind='file' AND files<>'[]')",[],|r|r.get::<_,i64>(0))?.try_into()?;
     let mut stmt = tx.prepare(&format!(
         "SELECT {SUMMARY_COLS},{LOCAL_ALIAS},c.text,c.html,c.image_path,c.content_hash FROM clips c
-      WHERE c.masked=0 AND c.kind<>'sensitive' AND (c.kind<>'file' OR c.files='[]') ORDER BY c.pk"
+      WHERE c.expires_at IS NULL AND c.masked=0 AND c.kind<>'sensitive' AND (c.kind<>'file' OR c.files='[]') ORDER BY c.pk"
     ))?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
@@ -314,6 +314,7 @@ fn read_archive(mut src: impl Read, password: &str, target: Option<Target<'_>>) 
                 let s = &clip.summary;
                 ensure!(
                     !s.masked
+                        && s.expires_at.is_none()
                         && s.kind != Kind::Sensitive
                         && s.files.is_empty()
                         && s.thumb_path.is_none()
@@ -445,12 +446,23 @@ mod tests {
                 [],
             )
             .unwrap();
+        ingest(RawContent::Text {
+            text: "deadline fixture".into(),
+            html: None,
+        });
+        p.store()
+            .conn()
+            .execute(
+                "UPDATE clips SET expires_at=1 WHERE text='deadline fixture'",
+                [],
+            )
+            .unwrap();
         let mut archive = Vec::new();
         let pw = "test-only passphrase";
         let report = export(&p, &mut archive, pw).unwrap();
         assert_eq!(
             (report.clips, report.collections, report.skipped),
-            (2, 1, 2)
+            (2, 1, 3)
         );
         assert!(!archive.windows(8).any(|w| w == b"portable"));
         assert_eq!(preview(archive.as_slice(), pw).unwrap(), report);

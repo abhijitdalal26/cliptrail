@@ -132,6 +132,10 @@ function PickerPanel({ mode }: { mode: Mode }) {
   const folderRef = useRef<HTMLSelectElement>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const session = useRef(createPasteSession());
+  const [destination,setDestination]=useState<[string,boolean] | null>(null);
+  useEffect(() => {
+    if (isTauri) void api.pickerFormat().then(setDestination).catch(()=>{});
+  },[]);
   const [hint, setHint] = useState<string | null>(null);
   const [menuState, setMenu] = useState<ActionMenuState | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -237,12 +241,12 @@ function PickerPanel({ mode }: { mode: Mode }) {
     tabsRef.current?.children[n]?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
   };
 
-  const paste = useEvent(async (c: ClipSummary | null, plain: boolean, transform?: Transform) => {
+  const paste = useEvent(async (c: ClipSummary | null, plain: boolean, transform?: Transform, original: boolean = false) => {
     if (!c || !pasteTarget(clips, search, debounced, c.id)) return;
     setMenu(null);
     try {
       await session.current.paste(
-        () => api.pasteClip(c.id, plain, transform),
+        () => api.pasteClip(c.id, plain, transform, original),
         () => setHint(`${transform ? ACTION_META[transform].done : "Copied"} — press ${MOD}+V to paste`),
         () => void api.hidePicker(),
       );
@@ -343,7 +347,7 @@ function PickerPanel({ mode }: { mode: Mode }) {
       go(selIndex - 7);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      void paste(selected, e.shiftKey);
+      void paste(selected, e.shiftKey, undefined, e.altKey);
     } else if (e.key === "Tab") {
       e.preventDefault();
       switchTab(tab + (e.shiftKey ? -1 : 1));
@@ -534,7 +538,11 @@ function PickerPanel({ mode }: { mode: Mode }) {
           </span>
         ) : waiting ? <span role="status">Finding clips…</span> : (
           <>
-            <Hint keys={["↵"]} label="Paste" />
+            {destination ? <button type="button" className="max-w-44 truncate text-accent-text"
+              title={`Toggle plain text for ${destination[0]}. Saves the application name locally. Alt+Enter uses the original format once.`}
+              onClick={() => void api.pickerFormat([destination[0], !destination[1]]).then(setDestination).catch(e=>toast({message:errorMessage(e),tone:"error"}))}>
+              ↵ {destination[1] ? "Plain" : "Original"} · {destination[0]}
+            </button> : <Hint keys={["↵"]} label="Paste" />}
             <Hint keys={["⇧", "↵"]} label="Plain text" />
             <Hint keys={[isMac ? "⌘" : "Ctrl", "↵"]} label="Actions" />
             <Hint keys={[isMac ? "⌘" : "Ctrl", "1–9"]} label="Quick paste" />

@@ -136,6 +136,7 @@ export interface Settings {
   retention_days: number | null;
   /** Images bigger than this (MB) keep only a thumbnail. 0 = no limit. */
   max_image_mb: number;
+  storage_limit_mb:number;
   sensitive_ttl_minutes: number;
   excluded_apps: string[];
   mcp_live_clipboard: boolean;

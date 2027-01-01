@@ -39,7 +39,7 @@ import { mediaKind } from "../lib/media";
 import { toast as showToast } from "../lib/toast";
 import { CollectionIcon, CollectionMenu } from "../components/Collections";
 import { useCollections } from "../lib/collections";
-import { phoneDestination, copySelected, excerptFor, favoriteName, sensitiveAction } from "../lib/preview";
+import { sheetShape, phoneDestination, copySelected, excerptFor, favoriteName, sensitiveAction } from "../lib/preview";
 import { MatchExcerpt } from "../components/MatchExcerpt";
 
 interface Props {
@@ -82,6 +82,7 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
   const sub = subkindLabel(s.kind, s.subkind);
   // Images copied in a browser remember the page (see clipd-capture cfhtml).
   const page = s.kind === "image" ? parseUrl(s.preview) : null;
+  const sheet = clip?.text && !s.masked && s.kind !== "sensitive" ? sheetShape(clip.text) : null;
   const hasActions = !trash && !s.masked && !["sensitive", "image", "file"].includes(s.kind);
   const shownTab: Tab = hasActions ? tab : "details";
 
@@ -199,7 +200,8 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
             </Row>
             {isTauri && !isAndroid && !s.masked && !trash && <CopyDates key={s.id+":"+s.copy_count} id={s.id} />}
             {hasActions && isTauri && !isAndroid && <LocalDeadline key={s.id+":"+s.last_seen_at} summary={s} toast={toast} />}
-            {clip?.html && <Row label="Format">Rich text</Row>}
+            {sheet && <Row label="Tab-separated">{sheet.rows} rows × {sheet.columns} columns · Plain text keeps tabs, without cell styling</Row>}
+            {clip?.html && <Row label="Format">Rich text · HTML stays local</Row>}
             {s.expires_at && <Row label="Expires">in {untilLabel(s.expires_at)}</Row>}
             {trash && s.deleted_at && <Row label="Deleted">{fullDate(s.deleted_at)}</Row>}
           </dl>

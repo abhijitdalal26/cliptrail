@@ -358,6 +358,7 @@ export function MobileApp() {
   return (
     <div className="flex h-full flex-col bg-bg">
       <header className="shrink-0 px-4 pt-3">
+        {isAndroid && isTauri && <PhoneInbox />}
         <div className="flex h-10 items-center gap-2.5">
           <img src="/logo.svg" alt="" className="h-[26px] w-[26px]" draggable={false} />
           <span className="text-[18px] font-semibold tracking-[-0.02em] text-fg">ClipTrail</span>
@@ -599,4 +600,39 @@ function ClipSheet({
       </div>
     </div>
   );
+}
+
+function PhoneInbox(){
+  const [view,setView]=useState<[boolean,[string,string][]] | null>(null);
+  const [open,setOpen]=useState(false);
+  const visible=useWindowVisible();
+  const request=useRef(0);
+  const invalidate=useCallback(()=>{request.current++;},[]);
+  const update=useEvent(async (enabled?:boolean,action?:[string,boolean])=>{
+    const token=++request.current;
+    try {
+      const next=await api.inbox(open,enabled,action);
+      if(request.current===token) setView(next);
+    } catch { if(request.current===token) {setView(null); if(action || enabled != null) toast("Inbox unavailable");} }
+  });
+  useEffect(()=>{
+    if(!visible) {setOpen(false);setView(null);return;}
+    void update();
+    const un=open ? onClipsChanged(()=>void update()) : () => {};
+    return ()=>{invalidate();un();};
+  },[visible,update,open,invalidate]);
+  if(!view || !visible) return null;
+  const [enabled,items]=view;
+  return <div className="text-sm">
+    <button className="py-2 text-accent-text" onClick={()=>{ if(open) setView([enabled,[]]); setOpen(!open); }} aria-expanded={open}>Selected sends · Inbox {open ? "(" + items.length + ")" : enabled ? "on" : "off"}</button>
+    {open && <div className="scroll-y max-h-[40vh] space-y-3 pb-3">
+      <label><input type="checkbox" checked={enabled} onChange={e=>void update(e.target.checked)} /> Review future selected sends before saving</label>
+      <p className="text-xs">The newest 32 selections stay here for up to 24 hours. Save adds to history and can make a note eligible for future two-way sync. Dismiss removes the local inbox copy.</p>
+      {items.map(([id,text])=><div key={id} className="border-t border-line">
+        <p dir="auto" className="max-h-40 overflow-auto whitespace-pre-wrap break-words py-2">{text}</p>
+        <button className="p-2 text-accent-text" onClick={()=>void update(undefined,[id,true])}>Save to history</button>
+        <button className="p-2" onClick={()=>void update(undefined,[id,false])}>Dismiss</button>
+      </div>)}
+    </div>}
+  </div>;
 }

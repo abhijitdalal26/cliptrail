@@ -555,6 +555,20 @@ impl Engine {
                     // Deleted after this copy: stale add.
                     return Ok(Applied::default());
                 }
+                if crate::manual_space(&self.space.space_id)
+                    && self.pipeline.store().inbox_mode(None)?
+                {
+                    let text = c.text.as_deref().context("Missing selected text")?;
+                    anyhow::ensure!(
+                        clipd_core::pipeline::text_hash(text) == hash,
+                        "Selection identity mismatch"
+                    );
+                    let changed = self.pipeline.store().receive_inbox(text, c.last_seen_at)?;
+                    return Ok(Applied {
+                        changed,
+                        blob: None,
+                    });
+                }
                 let image = c.image.as_ref().map(|i| SyncedImage {
                     width: i.w,
                     height: i.h,

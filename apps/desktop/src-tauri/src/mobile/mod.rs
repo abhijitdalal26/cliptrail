@@ -178,6 +178,7 @@ pub fn run() {
             sync::sync_save_imported,
             cmd::list_clips,
             cmd::get_clip,
+            cmd::phone_inbox,
             cmd::stats,
             cmd::day_counts,
             cmd::source_apps,

@@ -100,8 +100,9 @@ export const api = {
   copyJoined: (ids: string[], separator: string) => call<void>("copy_joined", { ids, separator }),
   copyClip: (id: string, plain: boolean, transform?: Transform, previewOnly = false) =>
     call<void>("copy_clip", { id, plain, transform: transform ?? null, previewOnly }),
-  pasteClip: (id: string, plain: boolean, transform?: Transform) =>
-    call<"pasted" | "copiedOnly">("paste_clip", { id, plain, transform: transform ?? null }),
+  pickerFormat: (change?: [string,boolean]) => call<[string,boolean] | null>("picker_format",{change}),
+  pasteClip: (id: string, plain: boolean, transform?: Transform, originalFormat = false) =>
+    call<"pasted" | "copiedOnly">("paste_clip", { id, plain, originalFormat, transform: transform ?? null }),
   /** The clip's text run through a transform (for previews). */
   transformClip: (id: string, transform: Transform) => call<string>("transform_clip", { id, transform }),
   /** Transforms that make sense for this clip and would change it. */
@@ -128,6 +129,8 @@ export const api = {
   localDeadline: (id:string,seen:number,deadline:number|null) => call<void>("local_deadline",{id,seen,deadline}),
   privateSession: (enabled?:boolean) => call<boolean>("private_session",{enabled}),
   sessionActivity: () => call<void>("session_activity"),
+  inbox: (expanded:boolean,enabled?:boolean,action?:[string,boolean]) => call<[boolean,[string,string][]]>("phone_inbox",{expanded,enabled,action}),
+  storageUsage: () => call<[number,number,number]>("storage_usage"),
   copyDates: (id:string) => call<number[]>("copy_dates",{id}),
   savedSearches: (name?: string, expression?: string) => call<[string,string][]>("saved_searches", { name, expression }),
   copyDraft: (id: string, original: string, revision: number, draft: string) => call<void>("copy_draft", { id, original, revision, draft }),

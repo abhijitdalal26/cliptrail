@@ -190,6 +190,7 @@ export function Dashboard() {
     });
     const unVisibility = windowVisibility.subscribe(() => clearTimeout(t));
     const a = listen("capture-changed", (c: CaptureState) => setCapture(c));
+    const budget = listen("image-budget",()=>toast({message:"Image capture paused. Review Storage in Settings.",tone:"error"}));
     const b = listen("open-settings", () => setModal("settings"));
     const c = listen("settings-changed", () => {
       void api
@@ -208,6 +209,7 @@ export function Dashboard() {
       clearTimeout(t);
       un();
       unVisibility();
+      budget();
       a();
       b();
       c();
@@ -600,7 +602,7 @@ export function Dashboard() {
               />
               )}
             </div>
-            {!inTrash && isTauri && <SavedSearches search={search} onOpen={expr => { clearFilters(); setSearch(expr); }} />}
+            {!inTrash && isTauri && <SavedSearches stats={stats} search={search} onOpen={expr => { clearFilters(); setSearch(expr); }} />}
             {(app || device || debounced) && (
               <div className="anim-drop flex flex-wrap items-center gap-1.5 px-6 pb-2">
                 {debounced && <Chip active onRemove={() => setSearch("")}>“{debounced}”</Chip>}
@@ -747,7 +749,7 @@ function Stat({ label, value, icon }: { label: string; value: string; icon?: Rea
   );
 }
 
-function SavedSearches({search, onOpen}: {search:string; onOpen:(expression:string)=>void}) {
+function SavedSearches({stats,search, onOpen}: {stats:Stats|null;search:string; onOpen:(expression:string)=>void}) {
   const [saved,setSaved] = useState<[string,string][]>([]);
   const [name,setName] = useState("");
   const [open,setOpen] = useState(false);
@@ -758,6 +760,13 @@ function SavedSearches({search, onOpen}: {search:string; onOpen:(expression:stri
   return <div className="px-6 pb-2 text-xs text-fg-2">
     <button aria-expanded={open} className="hover:text-fg" onClick={() => setOpen(!open)}>{open ? "Hide searches" : "Saved searches and syntax"}</button>
     {open && <div className="mt-2 max-h-40 space-y-2 overflow-y-auto">
+      <p>Suggested local views · Preview before saving. No records are changed.</p>
+      <div className="flex flex-wrap gap-2">
+        {stats?.by_kind.filter(([k,count])=>k !== "sensitive" && count > 0).slice(0,3).map(([kind,count])=>
+          <Button size="sm" key={kind} onClick={()=>{setName(KIND_META[kind].label);onOpen("? kind:"+kind);}}>{KIND_META[kind].label} · {count}</Button>)}
+        {stats?.top_apps.filter(([app])=>!app.includes('"') && app.trim()).slice(0,2).map(([app])=>
+          <Button size="sm" key={app} onClick={()=>{setName(appName(app));onOpen('? source:"'+app+'"');}}>{appName(app)}</Button>)}
+      </div>
       <p>Search is literal. Try <code>? notes "weekly report" ext:pdf -draft</code> for filters or <code>= ? notes</code> for exact text. Only the search box is saved locally.</p>
       <div className="flex items-center gap-2">
         <input className="min-w-0 border-b border-line" placeholder="Search name" aria-label="Search name" value={name} onChange={e => setName(e.target.value)} />

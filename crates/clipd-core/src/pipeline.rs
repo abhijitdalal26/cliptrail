@@ -664,6 +664,7 @@ impl Pipeline {
     pub fn prune(&self) -> Result<usize> {
         let now = now_millis();
         let (count, files) = self.store.prune_expired_counted(now)?;
+        let count = count + self.store.expire_inbox()?;
         remove_files(&files);
         // The sync journal only needs to bridge short gaps (sync engine not
         // running); a month is plenty.

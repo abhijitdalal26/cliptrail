@@ -1226,6 +1226,27 @@ async fn manual_phone_receives_only_explicit_sends() {
     .await;
     assert!(find(&mobile, body).is_none());
     assert_eq!(restarted.status().unwrap().head_seq, 2);
+    mobile.store().inbox_mode(Some(true)).unwrap();
+    let staged = text(&desktop, "inbox only fixture");
+    restarted.send_clip(&root.0, &staged).unwrap();
+    wait("inbox delivery", || {
+        !mobile.store().inbox_items().unwrap().is_empty()
+    })
+    .await;
+    assert!(find(&mobile, "inbox only fixture").is_none());
+    let entry = mobile.store().inbox_items().unwrap().remove(0);
+    mobile.finish_inbox(&entry.0, false).unwrap();
+    assert!(mobile.store().inbox_items().unwrap().is_empty());
+    assert!(find(&mobile, "inbox only fixture").is_none());
+    let save = text(&desktop, "approve this fixture");
+    restarted.send_clip(&root.0, &save).unwrap();
+    wait("inbox save", || {
+        !mobile.store().inbox_items().unwrap().is_empty()
+    })
+    .await;
+    let entry = mobile.store().inbox_items().unwrap().remove(0);
+    mobile.finish_inbox(&entry.0, true).unwrap();
+    assert!(find(&mobile, "approve this fixture").is_some());
     assert!(restarted.revoke(peer.device_id()).unwrap());
     assert!(restarted.send_clip(&root.0, &id).is_err());
     receiver.shutdown().await;

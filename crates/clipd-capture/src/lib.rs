@@ -171,6 +171,19 @@ pub fn write_clip(content: WriteContent<'_>) -> Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ForeignWindow(pub isize);
 
+/// Application basename only, never inspect the target title or controls.
+pub fn destination_name(target: ForeignWindow) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::process_name_of_window(target.0 as _).map(|s| s.to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        None
+    }
+}
+
 /// Record the currently focused window (call right before showing the
 /// picker). None if it's one of our own windows or unknown.
 pub fn remember_foreground() -> Option<ForeignWindow> {

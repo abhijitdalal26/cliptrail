@@ -50,6 +50,7 @@ pub struct Settings {
     /// Copied images that encode to a PNG bigger than this many megabytes
     /// are kept thumbnail-only. 0 = no limit.
     pub max_image_mb: u32,
+    pub storage_limit_mb: u32,
     /// Lifetime of sensitive clips (OTPs, keys) in minutes.
     pub sensitive_ttl_minutes: u32,
     /// Lowercased executable / process names whose copies are never stored.
@@ -64,6 +65,7 @@ pub struct Settings {
     pub withheld: bool,
     pub text_only: bool,
     pub keep_copy_dates: bool,
+    pub plain_destinations: Vec<String>,
     pub fixed_reuse_order: bool,
     /// Run the LAN sync hub so paired devices share history.
     pub sync_enabled: bool,
@@ -95,6 +97,7 @@ impl Default for Settings {
             theme: Theme::System,
             retention_days: None,
             max_image_mb: 8,
+            storage_limit_mb: 0,
             sensitive_ttl_minutes: 60 * 24,
             excluded_apps: clipd_core::pipeline::DEFAULT_EXCLUDED_APPS
                 .iter()
@@ -108,6 +111,7 @@ impl Default for Settings {
             withheld: false,
             text_only: false,
             keep_copy_dates: false,
+            plain_destinations: Vec::new(),
             fixed_reuse_order: false,
             sync_enabled: true,
             sync_port: clipd_sync::DEFAULT_PORT,

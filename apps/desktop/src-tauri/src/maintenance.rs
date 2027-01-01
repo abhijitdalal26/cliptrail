@@ -82,6 +82,10 @@ pub fn spawn(app: AppHandle) {
                 if tick.is_multiple_of(PRUNE_EVERY) {
                     prune(&app);
                     apply_retention(&app);
+                    #[cfg(desktop)]
+                    if app.state::<AppState>().settings().storage_limit_mb > 0 {
+                        let _ = crate::storage::refresh(&app);
+                    }
                     tray::refresh(&app);
                 }
                 let state = app.state::<AppState>();

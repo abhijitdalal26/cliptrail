@@ -108,6 +108,38 @@ pub fn saved_searches(
     })
 }
 
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn phone_inbox(
+    app: AppHandle,
+    enabled: Option<bool>,
+    expanded: bool,
+    action: Option<(String, bool)>,
+) -> CmdResult<(bool, Vec<(String, String)>)> {
+    let p = pipeline(&app)?;
+    let saved = action.as_ref().is_some_and(|(_, save)| *save);
+    let view = blocking(move || {
+        guard("inbox", || {
+            if let Some((id, save)) = action {
+                p.finish_inbox(&id, save)?;
+            }
+            Ok((
+                p.store().inbox_mode(enabled)?,
+                if expanded {
+                    p.store().inbox_items()?
+                } else {
+                    Vec::new()
+                },
+            ))
+        })
+    })
+    .await?;
+    if saved {
+        notify_updated(&app);
+    }
+    Ok(view)
+}
+
 #[tauri::command]
 pub async fn get_clip(app: AppHandle, id: String) -> CmdResult<Option<Clip>> {
     let p = pipeline(&app)?;
@@ -404,6 +436,11 @@ pub async fn clear_history(app: AppHandle, preview: clipd_core::ClearPreview) ->
 /// Put a stored clip back on the OS clipboard.
 #[cfg(desktop)]
 pub fn write_back(p: &Pipeline, id: &str, plain: bool) -> CmdResult<Kind> {
+    write_format(p, id, plain, false)
+}
+
+#[cfg(desktop)]
+fn write_format(p: &Pipeline, id: &str, plain: bool, strip_html: bool) -> CmdResult<Kind> {
     let clip = guard("reading clip", || p.store().get(id))?
         .ok_or_else(|| "That clip no longer exists".to_string())?;
     let kind = clip.summary.kind;
@@ -437,7 +474,11 @@ pub fn write_back(p: &Pipeline, id: &str, plain: bool) -> CmdResult<Kind> {
             },
             _ => WriteContent::Text {
                 text: clip.text.as_deref().unwrap_or_default(),
-                html: if plain { None } else { clip.html.as_deref() },
+                html: if plain || strip_html {
+                    None
+                } else {
+                    clip.html.as_deref()
+                },
             },
         };
         if let WriteContent::Text { text, .. } = &content {
@@ -474,9 +515,10 @@ fn write_back_with(
     id: &str,
     plain: bool,
     transform: Option<Transform>,
+    strip_html: bool,
 ) -> CmdResult<()> {
     let Some(t) = transform else {
-        return write_back(p, id, plain).map(|_| ());
+        return write_format(p, id, plain, strip_html).map(|_| ());
     };
     let text = transformed_text(p, id, t)?;
     guard("writing to clipboard", || {
@@ -615,7 +657,7 @@ pub async fn copy_clip(
 ) -> CmdResult<()> {
     let p = pipeline(&app)?;
     note_transform_write(&app, transform);
-    blocking(move || write_back_with(&p, &id, plain, transform)).await
+    blocking(move || write_back_with(&p, &id, plain, transform, false)).await
 }
 
 /// See [`AppState::transform_write`].
@@ -624,6 +666,35 @@ fn note_transform_write(app: &AppHandle, transform: Option<Transform>) {
     if transform.is_some() {
         *lock(&app.state::<AppState>().transform_write) = Some(std::time::Instant::now());
     }
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub fn picker_format(
+    app: AppHandle,
+    change: Option<(String, bool)>,
+) -> CmdResult<Option<(String, bool)>> {
+    let state = app.state::<AppState>();
+    let Some(exe) = (*lock(&state.paste_target)).and_then(clipd_capture::destination_name) else {
+        return Ok(None);
+    };
+    if let Some((expected, plain)) = change {
+        if exe != expected {
+            return Err("Paste target changed".into());
+        }
+        state.change_settings(
+            |s| {
+                s.plain_destinations.retain(|d| d != &exe);
+                if plain {
+                    s.plain_destinations.push(exe.clone());
+                }
+                Ok(())
+            },
+            |_, _| Ok(()),
+        )?;
+    }
+    let plain = state.settings().plain_destinations.contains(&exe);
+    Ok(Some((exe, plain)))
 }
 
 /// Write the clip, hide the picker and paste into the window that was
@@ -635,6 +706,7 @@ pub async fn paste_clip(
     id: String,
     plain: bool,
     transform: Option<Transform>,
+    original_format: Option<bool>,
 ) -> CmdResult<&'static str> {
     let p = pipeline(&app)?;
     let generation = app
@@ -642,16 +714,26 @@ pub async fn paste_clip(
         .picker_generation
         .load(std::sync::atomic::Ordering::SeqCst);
     let target = *lock(&app.state::<AppState>().paste_target);
+    let destination = target.and_then(clipd_capture::destination_name);
+    let prefer_plain = destination.as_ref().is_some_and(|name| {
+        app.state::<AppState>()
+            .settings()
+            .plain_destinations
+            .contains(name)
+    });
+    let strip_html = prefer_plain && !original_format.unwrap_or(false);
     note_transform_write(&app, transform);
-    blocking(move || write_back_with(&p, &id, plain, transform)).await?;
+    blocking(move || write_back_with(&p, &id, plain, transform, strip_html)).await?;
     let Some(target) = target else {
         return Ok("copiedOnly");
     };
-    if generation
-        != app
-            .state::<AppState>()
-            .picker_generation
-            .load(std::sync::atomic::Ordering::SeqCst)
+    if (cfg!(windows)
+        && (destination.is_none() || clipd_capture::destination_name(target) != destination))
+        || generation
+            != app
+                .state::<AppState>()
+                .picker_generation
+                .load(std::sync::atomic::Ordering::SeqCst)
     {
         return Ok("copiedOnly");
     }

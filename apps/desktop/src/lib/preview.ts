@@ -30,3 +30,13 @@ export function phoneDestination(text: string): string | null {
     return url.username || url.password ? null : url.href;
   } catch { return null; }
 }
+
+/** Strict local TSV preview. Quoted or ragged selections retain their plain fallback. */
+export function sheetShape(text: string) {
+  if (text.length > 65536 || !text.includes("\t") || /["\0]/.test(text)) return null;
+  const rows=text.replace(/\r?\n$/, "").split(/\r?\n/);
+  if (rows.length > 500) return null;
+  const width=rows[0].split("\t").length;
+  if (width < 2 || width > 64 || rows.some(s=>s.split("\t").length !== width)) return null;
+  return {rows:rows.length, columns:width};
+}

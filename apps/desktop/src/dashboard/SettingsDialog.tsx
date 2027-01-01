@@ -246,6 +246,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <LockSection />
 
         <Section title="Storage">
+          <StorageMeter />
+          <Row title="Pause new image captures" desc="Soft limit for desktop history and images, including Trash. Checked about every five minutes. Sync and text can still increase usage. No files are deleted." error={errors.storage}>
+            <Select value={String(s.storage_limit_mb)} onChange={v=>void save({storage_limit_mb:Number(v)},"storage")}
+              options={[["0","No limit"],["256","256 MiB"],["512","512 MiB"],["1024","1 GiB"],["4096","4 GiB"]]} />
+          </Row>
           <Row title="Keep history" desc="Older clips are deleted automatically. Favorites are always kept." error={errors.retention}>
             <Select
               value={s.retention_days == null ? "forever" : String(s.retention_days)}
@@ -642,4 +647,13 @@ function UpdateRows({
       </Row>
     </>
   );
+}
+
+function StorageMeter(){
+  const [usage,setUsage]=useState<number[] | null>(null);
+  const [error,setError]=useState("");
+  return <Row title="Local history footprint" error={error}
+    desc={usage ? usage.map((value,i)=>["Database","Images","Thumbnails"][i]+" "+(value/1048576).toFixed(1)+" MiB").join(" · ") : "Counts shared files once. Removing one reference may free no space. Exports and synced file caches are excluded."}>
+    <Button size="sm" onClick={()=>void api.storageUsage().then(data=>{setUsage(data);setError("");},e=>setError(errorMessage(e)))}>Measure</Button>
+  </Row>;
 }
