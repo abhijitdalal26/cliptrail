@@ -1,0 +1,87 @@
+# ClipTrail reliability branch
+
+This is a development checklist. Each entry describes the scope of the change.
+The checks at the end still matter before shipping.
+
+| Review item | Implementation |
+| --- | --- |
+| CT-01 | Scope first enrollment to eligible history at a publication boundary. Preserve established peers' cursors. |
+| CT-02 | Explain two-way sharing and selected sends before pairing. |
+| CT-03 | Bind clear confirmation to the reviewed set. |
+| CT-04 | Recheck protection and retention when deleting. |
+| CT-05 | Stop opening the store for writes on a failed legacy migration. |
+| CT-06 | Refresh capture policy for CLI and assistant access. Require a separate live clipboard opt-in. |
+| CT-07 | Encrypt retained Android imports and grant temporary read access through a provider. |
+| CT-08 | Make capture on open a user choice. |
+| CT-09 | Invalidate stale picker selections during search. |
+| CT-10 | Stage settings changes before activating them. |
+| CT-11 | Apply sensitive deadlines on reads as well as cleanup. |
+| CT-12 | Persist capture pauses. |
+| CT-13 | Coordinate startup, unlock and listener shutdown. |
+| CT-14 | Replicate restores after deletion. |
+| CT-15 | Handle interrupted publication and replay. |
+| CT-16 | Read live updates in persisted sequence order. |
+| CT-17 | Retain winning edits during compaction. |
+| CT-18 | Bound batches by bytes and isolate oversized transfers. |
+| CT-19 | Resume initial publication and count distinct eligible clips. |
+| CT-20 | Distinguish same-name phones by identity. |
+| CT-21 | Protect unconsumed journal entries during downtime. |
+| CT-22 | Refresh loaded pages and preserve scroll position. |
+| CT-23 | Avoid a second clipboard write on paste fallback. |
+| CT-24 | Reset capture state after save failure so the item can be retried. |
+| CT-25 | Move deletion to the backend and clarify Trash behavior. |
+| CT-26 | Carry the selected file index through copy and request full resolution. |
+| CT-27 | Look up older file references outside the recent page. |
+| CT-28 | Fix Trash pagination and stale collection links. |
+| CT-29 | Surface stopped watchers in the dashboard and tray. |
+| CT-30 | Improve keyboard focus, modal navigation and accessible names. |
+| CT-31 | Seek timeline pages using a composite timestamp and ID index. |
+| CT-32 | Avoid rewriting unchanged full-text entries on repeat capture. |
+| CT-33 | Suspend unnecessary work in hidden windows. |
+| CT-34 | Avoid repeating the full image migration on open. |
+| CT-35 | Check Rust license changes against a recorded baseline. Existing exceptions remain unresolved. |
+| CT-36 | Add frontend, Android JVM and isolated clipboard CI checks. |
+| CT-37 | Check draft assets before publication. No release is needed for fixture tests. |
+| CT-38 | Handle short searches and superseded queries. |
+| CT-39 | Index file membership for preview validation. |
+| CT-40 | Bound image work and screenshot matching. Capture still has synchronous work. |
+| CT-41 | Report partial imports and avoid redundant PNG encoding. |
+| CT-42 | Coordinate competing image downloads. |
+| CT-43 | Apply relay quotas across batches. |
+| CT-44 | Seed and replay an event across a relay restart. |
+| CT-45 | Add device and collection filters to the picker. |
+| CT-46 | Add date navigation and combined mobile filters. |
+| CT-47 | Show match context without changing the copied body. |
+| CT-48 | Show connectivity, local transfer counts and retry controls. These do not confirm remote delivery. |
+| CT-49 | Offer selected sends over LAN alongside two-way history. |
+| CT-50 | Keep restricted hashes and derived content local. Previously delivered copies cannot be recalled. |
+| CT-51 | Queue ordinary text in memory for explicit sequential paste or joining. |
+| CT-52 | Store favorite names locally and search them offline. |
+| CT-53 | Verify encrypted archives offline. Restore into a separate profile with sync off. |
+| CT-54 | Search one full-size image at a time with installed Windows OCR. No background index. |
+
+## Local verification
+
+The Windows workspace suite exercises first pairing, an offline peer, same-name
+devices, restore, selected sends and a loopback relay. The CLI integration test
+uses a temporary profile and file key store. It checks preview, refuses reuse of
+a restore destination, then reopens the restored history in another process.
+
+- Frontend tests, TypeScript, ESLint and the Vite production build passed.
+- Android JVM tests and the ARM64 Rust check passed separately.
+- The relay restart fixture passed against a disposable native loopback process.
+- The dependency check found 35 existing Rust entries requiring review among 645 packages.
+- On one local debug run with a million synthetic rows, six first-page queries
+  took 0.57–1.07 ms with the old index and 0.21–0.49 ms with the composite index.
+  The index migration took 1.39 seconds. This benchmark isolates SQLite pagination.
+- A single synthetic 850 × 200 PNG passed the Windows OCR test in 592 ms cold.
+  The test process peaked at approximately 33 MiB of working memory. This is a
+  smoke test for one language and image size.
+
+## Remaining checks before a release
+
+- Run clipboard integration tests on disposable Windows, macOS and Linux hosts. Exercise foreground app exclusions, paste fallback, watcher failures and restart.
+- Use physical Android devices for provider expiry, partial imports, capture consent, pairing in both modes and revocation. Test offline recovery and interrupted enrollment with more than one peer.
+- Run the container restart job with Docker. Review draft manifests and signatures against the intended download matrix when a release is requested.
+- Resolve outstanding Rust license findings and review vendored notices, frontend and Android dependencies.
+- Measure image capture responsiveness and OCR retrieval on a larger labeled set, including unsupported languages, preview-only images, cancellation and deletion during recognition.
