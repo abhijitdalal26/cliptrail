@@ -129,6 +129,7 @@ export type IngestOutcome =
 export type ThemePref = "system" | "light" | "dark";
 
 export interface Settings {
+  picker_location: "monitor" | "cursor" | "primary";
   picker_shortcut: string;
   dashboard_shortcut: string | null;
   theme: ThemePref;
@@ -173,6 +174,7 @@ export interface SettingsView {
   version: string;
   capture: CaptureState;
   platform: string;
+  session_support?: string;
   /** A global hotkey from the settings that couldn't be registered (desktop). */
   hotkey_error?: string | null;
 }

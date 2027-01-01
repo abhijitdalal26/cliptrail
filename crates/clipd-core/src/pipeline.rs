@@ -378,7 +378,22 @@ impl Pipeline {
         let mut sorted: Vec<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
         sorted.sort_unstable();
         // NUL can't appear in a path, so it's an unambiguous separator.
-        let content_hash = hash_parts(b"files", &[&sorted.join(&0u8)]);
+        let legacy = hash_parts(b"files", &[&sorted.join(&0u8)]);
+        // Old clients identified a set, so an old row may have any order.
+        // Never reinterpret an existing phone index against a different order.
+        let content_hash = if paths.len() == 1 {
+            legacy
+        } else {
+            let ordered = hash_parts(b"ordered-files", &[paths.join("\0").as_bytes()]);
+            // Carry forward set-wide restrictions from older profiles.
+            if self.config.device_only {
+                self.store.restrict_to_device(&legacy)?;
+            }
+            if self.store.is_device_only(&legacy)? {
+                self.store.restrict_to_device(&ordered)?;
+            }
+            ordered
+        };
         let text = paths.join("\n");
         let clip = NewClip {
             id: Ulid::generate().to_string(),
@@ -1377,7 +1392,7 @@ mod tests {
     }
 
     #[test]
-    fn files_are_searchable_and_order_insensitive() {
+    fn file_order_is_part_of_identity_and_inherits_legacy_privacy() {
         let dir = TempDir::new();
         let p = pipeline(&dir);
         let files = vec![
@@ -1389,12 +1404,24 @@ mod tests {
                 .unwrap(),
         );
         let reversed: Vec<String> = files.iter().rev().cloned().collect();
+        let mut canonical = files.clone();
+        canonical.sort();
+        p.store()
+            .restrict_to_device(&hash_parts(b"files", &[canonical.join("\0").as_bytes()]))
+            .unwrap();
+        let second = stored_id(
+            p.ingest(raw(RawContent::Files(reversed.clone()), None))
+                .unwrap(),
+        );
+        assert_ne!(id, second);
         assert_eq!(
-            p.ingest(raw(RawContent::Files(reversed), None)).unwrap(),
-            IngestOutcome::Bumped {
-                id: id.clone(),
-                kind: Kind::File
-            }
+            p.store().get(&second).unwrap().unwrap().summary.files,
+            reversed
+        );
+        assert!(
+            p.store()
+                .is_device_only(&p.store().content_hash(&second).unwrap().unwrap())
+                .unwrap()
         );
         let clip = p.store().get(&id).unwrap().unwrap();
         assert_eq!(clip.summary.subkind.as_deref(), Some("files"));
@@ -1407,7 +1434,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(hits.len(), 1);
+        assert_eq!(hits.len(), 2);
     }
 
     #[test]

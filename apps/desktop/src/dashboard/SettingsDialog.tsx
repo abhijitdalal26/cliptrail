@@ -140,6 +140,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           onLive={(on) => void save({ mcp_live_clipboard: on }, "live")} />
 
         <Section title="Shortcuts">
+          {view.session_support && <p className="py-2 text-xs text-fg-2">{view.session_support} For a desktop shortcut, bind <code>cliptrail --picker</code> in system settings.</p>}
+          <Row title="Picker location" desc="Where the keyboard shortcut opens the picker." error={errors.location}>
+            <Segmented<Settings["picker_location"]> value={s.picker_location}
+              onChange={v => void save({picker_location:v}, "location")}
+              options={[{value:"monitor",label:"Current screen"},{value:"cursor",label:"Cursor"},{value:"primary",label:"Primary"}]} />
+          </Row>
           <Row title="Quick picker" desc="Search and paste from anywhere." error={errors.picker ?? pickerHkErr}>
             <HotkeyInput
               value={s.picker_shortcut}

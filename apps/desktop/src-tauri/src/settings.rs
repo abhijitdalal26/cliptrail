@@ -28,9 +28,19 @@ pub enum Theme {
     Dark,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PickerLocation {
+    #[default]
+    Monitor,
+    Cursor,
+    Primary,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub picker_location: PickerLocation,
     pub picker_shortcut: String,
     /// None = no dashboard hotkey.
     pub dashboard_shortcut: Option<String>,
@@ -78,6 +88,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            picker_location: PickerLocation::Monitor,
             picker_shortcut: DEFAULT_PICKER_SHORTCUT.into(),
             dashboard_shortcut: Some(DEFAULT_DASHBOARD_SHORTCUT.into()),
             theme: Theme::System,

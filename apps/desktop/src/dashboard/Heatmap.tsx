@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { calendarMove } from "./navigation";
-import { addDays, format, startOfDay } from "date-fns";
+import { addDays, startOfDay } from "date-fns";
 import { cx } from "../lib/cx";
 import { dayKey } from "../lib/format";
 import { HEATMAP_WEEKS, heatmapStart } from "../lib/heat";
@@ -29,7 +29,7 @@ export function Heatmap({ counts, selected, onPick }: Props) {
       const first = col[0].date;
       const prev = weeks[w - 1]?.[0].date;
       if (!prev || prev.getMonth() !== first.getMonth()) {
-        if (w < HEATMAP_WEEKS - 1) months.push({ col: w, label: format(first, "MMM") });
+        if (w < HEATMAP_WEEKS - 1) months.push({ col: w, label: first.toLocaleDateString(undefined,{month:"short"}) });
       }
       weeks.push(col);
     }
@@ -58,9 +58,9 @@ export function Heatmap({ counts, selected, onPick }: Props) {
       </div>
       <div className="flex">
         <div className="mr-1.5 flex w-4 flex-col text-[10px] leading-none text-fg-4" style={{ gap: GAP }}>
-          {["", "M", "", "W", "", "F", ""].map((d, i) => (
+          {weeks[0].map(({date}, i) => (
             <span key={i} style={{ height: CELL }} className="flex items-center">
-              {d}
+              {i % 2 === 1 ? date.toLocaleDateString(undefined,{weekday:"narrow"}) : ""}
             </span>
           ))}
         </div>
@@ -70,7 +70,7 @@ export function Heatmap({ counts, selected, onPick }: Props) {
               {col.map(({ date, key, future }, d) => {
                 const n = counts.get(key) ?? 0;
                 const index = w * 7 + d;
-                const label = `${format(date, "EEE, MMM d, yyyy")} · ${n === 0 ? "No clips" : n === 1 ? "1 clip" : `${n} clips`}`;
+                const label = `${date.toLocaleDateString(undefined,{dateStyle:"full"})} · ${n === 0 ? "No clips" : n === 1 ? "1 clip" : `${n} clips`}`;
                 return (
                   <button
                     key={key}

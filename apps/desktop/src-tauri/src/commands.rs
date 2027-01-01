@@ -648,11 +648,17 @@ pub fn show_dashboard(app: AppHandle) {
 #[tauri::command]
 pub fn open_url(app: AppHandle, url: String) -> CmdResult<()> {
     let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("https://")
+    let phone = cfg!(target_os = "android")
+        && lower.strip_prefix("tel:").is_some_and(|n| {
+            let digits = n.strip_prefix('+').unwrap_or(n);
+            (7..=15).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit())
+        });
+    if !(phone
+        || lower.starts_with("https://")
         || lower.starts_with("http://")
         || lower.starts_with("mailto:"))
     {
-        return Err("Only web and mail links can be opened".into());
+        return Err("Unsupported destination".into());
     }
     app.opener()
         .open_url(url, None::<&str>)
@@ -871,6 +877,8 @@ pub struct SettingsView {
     version: String,
     capture: CaptureState,
     platform: &'static str,
+    #[cfg(target_os = "linux")]
+    session_support: &'static str,
     /// A global hotkey from the settings that couldn't be registered.
     hotkey_error: Option<String>,
 }
@@ -888,6 +896,8 @@ fn settings_view(app: &AppHandle) -> SettingsView {
         version: app.package_info().version.to_string(),
         capture: state.capture_state(),
         platform: std::env::consts::OS,
+        #[cfg(target_os = "linux")]
+        session_support: clipd_capture::session_support(),
         #[cfg(desktop)]
         hotkey_error: lock(&state.hotkey_error).clone(),
         #[cfg(mobile)]

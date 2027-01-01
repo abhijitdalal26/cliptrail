@@ -321,6 +321,7 @@ function Body({ clip }: { clip: ClipSummary }) {
     default:
       return (
         <div
+          dir="auto"
           className={cx(
             "line-clamp-3 text-[13px] leading-[1.5] break-words whitespace-pre-line text-fg",
             (clip.truncated || clip.line_count > 3) && "fade-out-b",

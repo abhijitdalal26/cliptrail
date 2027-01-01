@@ -19,3 +19,14 @@ export function sensitiveAction(clip: ClipSummary) {
   if (!clip.masked && clip.kind !== "sensitive") return null;
   return clip.expires_at == null ? "retained" : "expires";
 }
+
+/** Allow only explicit destinations. Never pass through intent URIs or phone service codes. */
+export function phoneDestination(text: string): string | null {
+  if (/^\+?[0-9]{7,15}$/.test(text)) return "tel:" + text;
+  if (/^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(text)) return "mailto:" + text;
+  if (!/^https?:\/\//i.test(text) || /[\s\\\u202a-\u202e\u2066-\u2069]/u.test(text)) return null;
+  try {
+    const url = new URL(text);
+    return url.username || url.password ? null : url.href;
+  } catch { return null; }
+}

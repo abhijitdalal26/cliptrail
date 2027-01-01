@@ -39,7 +39,7 @@ import { mediaKind } from "../lib/media";
 import { toast as showToast } from "../lib/toast";
 import { CollectionIcon, CollectionMenu } from "../components/Collections";
 import { useCollections } from "../lib/collections";
-import { copySelected, excerptFor, favoriteName, sensitiveAction } from "../lib/preview";
+import { phoneDestination, copySelected, excerptFor, favoriteName, sensitiveAction } from "../lib/preview";
 import { MatchExcerpt } from "../components/MatchExcerpt";
 
 interface Props {
@@ -264,7 +264,9 @@ function SecondaryAction({
   const cls = "h-9 w-full";
   switch (s.kind) {
     case "link": {
-      const url = clip?.text ?? s.preview;
+      if (!clip?.text || s.masked) return null;
+      const url = clip.text;
+      if (isAndroid) return <PhoneDestination key={url} value={url} fail={fail} />;
       return (
         <Button icon={ExternalLink} className={cls} onClick={() => api.openUrl(url).catch(fail)}>
           Open in browser
@@ -310,7 +312,9 @@ function SecondaryAction({
         </Button>
       );
     case "contact": {
-      const v = clip?.text ?? s.preview;
+      if (!clip?.text || s.masked) return null;
+      const v = clip.text;
+      if (isAndroid) return <PhoneDestination key={v} value={v} fail={fail} />;
       return s.subkind === "email" || v.includes("@") ? (
         <Button icon={Mail} className={cls} onClick={() => api.openUrl(`mailto:${v}`).catch(fail)}>
           Write email
@@ -558,7 +562,7 @@ function Body({
       return <ContactView value={clip?.text ?? s.preview} sub={s.subkind} />;
     default:
       return clip ? (
-        <div ref={textRef} className="scroll-y max-h-[38vh] rounded-xl border border-line bg-panel-2 px-4 py-3 text-[13.5px] leading-[1.65] break-words whitespace-pre-wrap text-fg">
+        <div dir="auto" ref={textRef} className="scroll-y max-h-[38vh] rounded-xl border border-line bg-panel-2 px-4 py-3 text-[13.5px] leading-[1.65] break-words whitespace-pre-wrap text-fg">
           {clip.text}
         </div>
       ) : (
@@ -590,6 +594,18 @@ export function CodeBlock({ code, lang }: { code: string; lang: string | null })
       </div>
     </div>
   );
+}
+
+function PhoneDestination({value, fail}: {value:string; fail:(e:unknown)=>void}) {
+  const [review, setReview] = useState(false);
+  const destination = phoneDestination(value);
+  if (!destination) return null;
+  if (!review) return <Button onClick={() => setReview(true)}>Review destination</Button>;
+  return <div className="space-y-2">
+    <p className="break-all text-xs" dir="ltr">{destination}</p>
+    <Button onClick={() => {setReview(false); void api.openUrl(destination).catch(fail);}}>Open in another app</Button>
+    <Button onClick={() => setReview(false)}>Cancel</Button>
+  </div>;
 }
 
 function LinkView({ url }: { url: string }) {

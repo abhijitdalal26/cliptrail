@@ -662,6 +662,7 @@ const mockSettings: SettingsView = {
     excluded_apps: [...DEFAULT_EXCLUDED],
     mcp_live_clipboard: false,
     device_only: false,
+    picker_location: "monitor",
     clean_links: false,
     text_only: false,
     fixed_reuse_order: false,

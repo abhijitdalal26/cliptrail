@@ -113,7 +113,13 @@ a restore destination, then reopens the restored history in another process.
 - D16 adds desktop text-only filtering after format selection. Contextual window rules and native mixed-format checks remain open.
 - D19 and D29 provide local temporary text edits, passage search and private copy for manual paste. Automatic injection and saving a new draft remain open.
 - D24 and D25 add explicit search syntax and locally stored search expressions. The surrounding date and sidebar filters are excluded from saved expressions.
-- D12–13, D15, D17–18, D20–21, D23, D26–28 and D30–38 still require implementation or validation.
+- D20 reports the Linux clipboard backend and the manual picker shortcut. D38 detects gaps in maintenance and retries a stopped watcher and enabled sync client. Physical sleep and compositor restarts remain untested.
+- D30 supports cursor, cursor monitor and primary screen placement with bounds checks. Focused-window placement and physical mixed-DPI tests remain open.
+- D32 identifies ordered multi-file selections independently. Existing set-based rows remain intact, so a first recopy can add a row. Pre-existing device-only set hashes restrict new permutations.
+- D34 reviews explicit phone, email and web destinations on Android. Map intents and physical phone testing remain open. D35 adds text direction detection and local week starts where the runtime supports them. Translation and full RTL layout remain open.
+- D36 adds a [synthetic trial protocol and scorecard](scorecard.md). Hardware measurements remain open.
+- D37 documents the official release route and installer checks. Verified publisher names, localized prompt captures and first-time user trials remain open.
+- D12–13, D15, D17–18, D21, D23, D26–28, D31 and D33 still require implementation or validation.
 
 ## Remaining checks before a release
 

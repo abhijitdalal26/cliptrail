@@ -912,6 +912,16 @@ async fn copied_documents_import_on_request_only() {
         source_url: None,
     })
     .unwrap();
+    hp.ingest(RawClip {
+        content: RawContent::Files(vec![
+            rcpt.to_string_lossy().into_owned(),
+            inv.to_string_lossy().into_owned(),
+        ]),
+        source_app: None,
+        captured_at: now_millis(),
+        source_url: None,
+    })
+    .unwrap();
     // Three images copied together: a preview per file, by index.
     let shots: Vec<_> = [[200u8, 30, 30], [30, 200, 30], [30, 30, 200]]
         .iter()
@@ -964,7 +974,7 @@ async fn copied_documents_import_on_request_only() {
             })
             .unwrap()
     };
-    wait("all file clips on the phone", || list().len() == 4).await;
+    wait("all file clips on the phone", || list().len() == 5).await;
     wait("phone connected", || a.status().is_ok_and(|s| s.connected)).await;
     let id_of = |name: &str| {
         list()
@@ -980,6 +990,11 @@ async fn copied_documents_import_on_request_only() {
     assert_eq!(a.fetch_file(&pdf_id, 0, false).await.unwrap(), pdf_bytes);
 
     // One clip, two files: each is fetched on its own by its index.
+    let reversed = id_of("receipt.pdf");
+    assert_eq!(
+        a.fetch_file(&reversed, 1, false).await.unwrap(),
+        b"%PDF-invoice"
+    );
     let multi = id_of("invoice.pdf");
     assert_eq!(
         a.fetch_file(&multi, 1, false).await.unwrap(),

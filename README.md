@@ -15,9 +15,16 @@
 
 ## Install or build from source
 
-Installers are attached to [Releases](https://github.com/abhijitdalal26/cliptrail/releases) and linked from the [download page](https://abhijitdalal26.github.io/cliptrail/download.html).
+Start at [ClipTrail releases on GitHub](https://github.com/abhijitdalal26/cliptrail/releases). Check the owner **abhijitdalal26** and repository **cliptrail** before opening an asset. Choose a published release for your platform. Development builds in Actions are for testing.
 
-**macOS (experimental, universal `.dmg`):** the build is not notarized. Drag ClipTrail to Applications, then on first launch go to System Settings → Privacy & Security → **Open Anyway** (macOS 14 and earlier: right-click the app → **Open**). If macOS says the app "is damaged", run `xattr -dr com.apple.quarantine /Applications/ClipTrail.app`.
+| Platform | Installer | What to check |
+| --- | --- | --- |
+| Windows | `-setup.exe` or `.msi` | Check the release signing notes. An unknown publisher provides no identity verification. |
+| Android | `.apk` | An update should install over your existing official app. Stop on a signing-key mismatch. |
+| Linux | The package matching your distribution and CPU | Compare the asset name and architecture with the release. |
+| macOS | Universal `.dmg` | Experimental, ad-hoc signed and unnotarized. Keep system protections enabled. |
+
+If the publisher changes unexpectedly or the installer asks for your history, pairing code, recovery key or passphrase, stop. Keep the download link and [report suspected impersonation privately](https://github.com/abhijitdalal26/cliptrail/security/advisories/new). Exclude clipboard contents from screenshots.
 
 To build from source instead:
 

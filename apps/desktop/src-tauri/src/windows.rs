@@ -331,19 +331,31 @@ fn placement(
             } else {
                 bottom - ph - margin
             };
-            Some(PhysicalPosition::new(x.round() as i32, y.round() as i32))
+            Some(PhysicalPosition::new(
+                inside(x, left, right, pw).round() as i32,
+                inside(y, top, bottom, ph).round() as i32,
+            ))
         }
         _ => {
-            let cursor = app.cursor_position().ok()?;
-            let mon = app
-                .monitor_from_point(cursor.x, cursor.y)
-                .ok()
-                .flatten()
+            use crate::settings::PickerLocation;
+            let location = app.state::<AppState>().settings().picker_location;
+            let cursor = app.cursor_position().ok();
+            let mon = cursor
+                .filter(|_| location != PickerLocation::Primary)
+                .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
                 .or_else(|| app.primary_monitor().ok().flatten())?;
             let (left, top, right, bottom) = bounds(mon.work_area());
-            let x = left + ((right - left) - pw) / 2.0;
-            // Slightly above center reads better for a command palette.
-            let y = top + ((bottom - top) - ph) * 0.4;
+            let (x, y) = match (location, cursor) {
+                (PickerLocation::Cursor, Some(p)) => {
+                    (p.x - pw / 2.0, p.y + 12.0 * mon.scale_factor())
+                }
+                _ => (
+                    left + (right - left - pw) / 2.0,
+                    top + (bottom - top - ph) * 0.4,
+                ),
+            };
+            let x = inside(x, left, right, pw);
+            let y = inside(y, top, bottom, ph);
             Some(PhysicalPosition::new(x.round() as i32, y.round() as i32))
         }
     }
@@ -353,4 +365,15 @@ fn bounds(r: &PhysicalRect<i32, u32>) -> (f64, f64, f64, f64) {
     let l = r.position.x as f64;
     let t = r.position.y as f64;
     (l, t, l + r.size.width as f64, t + r.size.height as f64)
+}
+
+fn inside(value: f64, start: f64, end: f64, length: f64) -> f64 {
+    value.clamp(start, (end - length).max(start))
+}
+
+#[test]
+fn placement_respects_negative_origins_and_small_work_areas() {
+    assert_eq!(inside(-80., -1080., 0., 460.), -460.);
+    assert_eq!(inside(-1400., -1080., 0., 460.), -1080.);
+    assert_eq!(inside(500., 100., 400., 640.), 100.);
 }

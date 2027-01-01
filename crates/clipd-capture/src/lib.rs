@@ -26,6 +26,8 @@ pub mod screenshot;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::session_support;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]

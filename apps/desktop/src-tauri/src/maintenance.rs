@@ -56,8 +56,28 @@ pub fn spawn(app: AppHandle) {
             let mut was_paused = app.state::<AppState>().is_paused();
             #[cfg(desktop)]
             let mut previous_error = None;
+            #[cfg(desktop)]
+            let mut last_tick = std::time::SystemTime::now();
             let mut tick = 0u32;
             loop {
+                #[cfg(desktop)]
+                {
+                    let now = std::time::SystemTime::now();
+                    if delayed(last_tick, now) {
+                        // Reuse the existing maintenance tick. Do not disturb a healthy watcher.
+                        if app.state::<AppState>().pipeline().is_ok() {
+                            crate::start_watcher(&app);
+                            if app.state::<AppState>().settings().sync_enabled {
+                                let handle = app.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    let _ = crate::sync::sync_reconnect(handle).await;
+                                });
+                            }
+                        }
+                        tick = 0;
+                    }
+                    last_tick = now;
+                }
                 if tick.is_multiple_of(PRUNE_EVERY) {
                     prune(&app);
                     apply_retention(&app);
@@ -143,4 +163,20 @@ pub fn apply_retention(app: &AppHandle) {
         tracing::info!(removed, days, "applied retention");
         notify_updated(app);
     }
+}
+
+#[cfg(desktop)]
+fn delayed(previous: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+    now.duration_since(previous)
+        .is_ok_and(|elapsed| elapsed > TICK * 3)
+}
+
+#[cfg(desktop)]
+#[test]
+fn resume_detects_long_gaps_without_retriggering_on_normal_ticks() {
+    let start = std::time::UNIX_EPOCH;
+    let awake = start + Duration::from_secs(8 * 3600);
+    assert!(delayed(start, awake));
+    assert!(!delayed(awake, awake + TICK));
+    assert!(!delayed(awake, start));
 }

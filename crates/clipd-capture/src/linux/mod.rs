@@ -49,6 +49,21 @@ fn backend() -> Result<Backend> {
     Ok(*BACKEND.get_or_init(|| b))
 }
 
+pub fn session_support() -> &'static str {
+    match backend() {
+        Ok(Backend::X11) => {
+            "X11 · Capture and paste-back available. Clipboard contents can disappear when the owning app quits."
+        }
+        Ok(Backend::Wayland) => {
+            "Wayland data control · Capture available. Copy from the picker and paste manually."
+        }
+        Ok(Backend::XWayland) => {
+            "XWayland · Only X11 apps are monitored. Native Wayland copies may be missed. Paste manually."
+        }
+        Err(_) => "Clipboard unavailable. Check display access and retry capture.",
+    }
+}
+
 fn detect() -> Result<Backend> {
     let has_x11 = env_set("DISPLAY");
     if env_set("WAYLAND_DISPLAY") {
