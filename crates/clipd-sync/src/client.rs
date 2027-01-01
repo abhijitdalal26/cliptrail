@@ -273,6 +273,8 @@ struct LiveState {
 }
 
 struct Shared {
+    // Only sealed event IDs, bounded across a catch-up page or a reconnect.
+    confirmations: Mutex<std::collections::VecDeque<Vec<u8>>>,
     engine: Arc<Engine>,
     token: SecretKey,
     http: reqwest::Client,
@@ -314,6 +316,7 @@ pub fn start(cfg: ClientConfig) -> Result<ClientHandle> {
     let (notices, _) = broadcast::channel(256);
     let (hub_up, hub_up_rx) = watch::channel(false);
     let shared = Arc::new(Shared {
+        confirmations: Mutex::default(),
         engine: Arc::new(engine),
         token,
         http: http()?,
@@ -785,6 +788,7 @@ async fn session(sh: &Arc<Shared>) -> Result<()> {
     tokio::pin!(downloads);
 
     let (mut sink, mut stream) = ws.split();
+    flush_confirmations(sh, &mut sink).await?;
     let mut stop = sh.stop.clone();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut devs = tokio::time::interval(Duration::from_secs(60));
@@ -802,6 +806,7 @@ async fn session(sh: &Arc<Shared>) -> Result<()> {
                             live.head_seq = live.head_seq.max(frame.ev.seq);
                         }
                         apply(sh, vec![frame.ev], &host).await?;
+                        flush_confirmations(sh, &mut sink).await?;
                     }
                 }
                 Some(Ok(Message::Close(Some(f)))) if u16::from(f.code) == 4001 => {
@@ -929,6 +934,22 @@ async fn catch_up(sh: &Arc<Shared>, host: &str) -> Result<()> {
     }
 }
 
+async fn flush_confirmations<S>(sh: &Shared, sink: &mut S) -> Result<()>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    loop {
+        let next = lock(&sh.confirmations).front().cloned();
+        let Some(packet) = next else { return Ok(()) };
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            sink.send(Message::Binary(packet.into())),
+        )
+        .await??;
+        lock(&sh.confirmations).pop_front();
+    }
+}
+
 /// Apply hub envelopes in seq order and advance the cursor.
 async fn apply(sh: &Arc<Shared>, envs: Vec<SeqEnvelope>, _host: &str) -> Result<()> {
     let engine = sh.engine.clone();
@@ -985,6 +1006,26 @@ async fn apply(sh: &Arc<Shared>, envs: Vec<SeqEnvelope>, _host: &str) -> Result<
     })
     .await?;
     for m in metas {
+        // Only confirm a committed write, never a download, a skipped event,
+        // an inbox dismissal or an interaction with the saved item.
+        if crate::manual_space(&sh.engine.space.space_id)
+            && let SyncNotice::Event {
+                applied: true,
+                event_id,
+                ..
+            } = &m
+            && let Ok(packet) = sh
+                .engine
+                .keys
+                .events
+                .seal_packed(crate::wire::RECEIPT_CONTEXT, event_id.as_bytes())
+        {
+            let mut pending = lock(&sh.confirmations);
+            if pending.len() >= 32 {
+                pending.pop_front();
+            }
+            pending.push_back(packet);
+        }
         notice(sh, m);
     }
     if changed > 0 {

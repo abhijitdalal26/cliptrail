@@ -50,3 +50,6 @@ pub struct StreamFrame {
     #[serde(flatten)]
     pub ev: SeqEnvelope,
 }
+
+/// Separate from all event envelope contexts. One key per selected-send pair.
+pub(crate) const RECEIPT_CONTEXT: &[u8] = b"ClipTrail/selected-send/stored/v1";

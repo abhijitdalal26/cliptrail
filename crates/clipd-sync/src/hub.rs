@@ -99,7 +99,51 @@ enum HubMsg {
     Revoked(String),
 }
 
+#[derive(Clone, serde::Serialize)]
+pub struct TransferStatus {
+    #[serde(skip)]
+    event_id: String,
+    pub sequence: i64,
+    pub queued_at: Millis,
+    pub stored: bool,
+}
+
+#[derive(Default)]
+struct Transfers(std::collections::VecDeque<TransferStatus>);
+
+impl Transfers {
+    fn prune(&mut self, now: Millis) {
+        self.0
+            .retain(|s| (0..86_400_000).contains(&now.saturating_sub(s.queued_at)));
+    }
+
+    fn queue(&mut self, sequence: i64, event_id: String, now: Millis) {
+        self.prune(now);
+        self.0.push_front(TransferStatus {
+            sequence,
+            event_id,
+            queued_at: now,
+            stored: false,
+        });
+        self.0.truncate(32);
+    }
+
+    fn confirm(&mut self, id: &[u8], now: Millis) -> bool {
+        self.prune(now);
+        if let Some(row) = self
+            .0
+            .iter_mut()
+            .find(|s| s.event_id.as_bytes() == id && !s.stored)
+        {
+            row.stored = true;
+            return true;
+        }
+        false
+    }
+}
+
 struct Hub {
+    transfers: Mutex<Transfers>,
     engine: Arc<Engine>,
     offers: Mutex<PairOffers>,
     tx: broadcast::Sender<HubMsg>,
@@ -204,6 +248,7 @@ pub async fn start(cfg: HubConfig) -> Result<HubHandle> {
     let (tx, _) = broadcast::channel(1024);
     let (notices, _) = broadcast::channel(256);
     let hub = Arc::new(Hub {
+        transfers: Mutex::default(),
         engine: Arc::new(engine),
         offers: Mutex::new(PairOffers::default()),
         tx,
@@ -381,6 +426,18 @@ impl HubHandle {
         self.hub.engine.db.set("phone_policy", mode)
     }
 
+    /// Volatile, bounded, per-pair receipts. No content or history IDs.
+    pub fn transfers(&self) -> Vec<TransferStatus> {
+        let mut list = lock(&self.hub.transfers);
+        list.prune(now_millis());
+        list.0.iter().cloned().collect()
+    }
+
+    pub fn clear_transfers(&self) {
+        lock(&self.hub.transfers).0.clear();
+        let _ = self.hub.notices.send(SyncNotice::StatusChanged);
+    }
+
     /// Append only the selected text to this phone's encrypted log.
     pub fn send_clip(&self, source_data_dir: &std::path::Path, clip_id: &str) -> Result<()> {
         self.send_selection(source_data_dir, clip_id, None)
@@ -486,8 +543,13 @@ impl HubHandle {
             copy_count: 1,
             image: None,
         }));
+        // Register before the phone can acknowledge via a racing catch-up.
+        let mut transfers = lock(&self.hub.transfers);
         let env = crate::hub_append(engine, &crate::engine::LocalEvent { event, blob: None })?
             .context("No new transfer queued. Check the selection size or try again.")?;
+        transfers.queue(env.seq, env.env.event_id, now);
+        drop(transfers);
+        let _ = self.hub.notices.send(SyncNotice::StatusChanged);
         let _ = self.hub.tx.send(HubMsg::Event(env.seq));
         Ok(())
     }
@@ -1373,6 +1435,14 @@ async fn ws_session(hub: Arc<Hub>, device: String, since: i64, mut socket: WebSo
                 },
                 incoming = socket.recv() => match incoming {
                     None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                    Some(Ok(Message::Binary(packet))) if packet.len() <= 128
+                        && crate::manual_space(&hub.engine.space.space_id) => {
+                        if let Ok(id) = hub.engine.keys.events.open_packed(crate::wire::RECEIPT_CONTEXT, &packet)
+                            && lock(&hub.transfers).confirm(&id, now_millis())
+                        {
+                            let _ = hub.notices.send(SyncNotice::StatusChanged);
+                        }
+                    }
                     Some(Ok(_)) => {}
                 },
                 _ = ping.tick() => {
@@ -1410,6 +1480,21 @@ async fn ws_session(hub: Arc<Hub>, device: String, since: i64, mut socket: WebSo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn confirmations_are_short_lived_bounded_and_idempotent() {
+        let mut list = super::Transfers::default();
+        for i in 0..33 {
+            list.queue(i, format!("event-{i}"), 10);
+        }
+        assert_eq!(list.0.len(), 32);
+        assert!(!list.confirm(b"event-0", 11));
+        assert!(list.confirm(b"event-32", 11));
+        assert!(!list.confirm(b"event-32", 11));
+        assert!(!serde_json::to_string(&list.0).unwrap().contains("event-"));
+        assert!(!list.confirm(b"event-31", 86_400_010));
+        assert!(list.0.is_empty());
+    }
+
     use super::*;
 
     #[test]

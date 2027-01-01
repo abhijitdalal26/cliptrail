@@ -1196,6 +1196,9 @@ async fn manual_phone_receives_only_explicit_sends() {
     hub.send_selection(&root.0, &note, Some((body, revision, "this selection")))
         .unwrap();
     assert_eq!(other_hub.status().unwrap().head_seq, 0);
+    assert_eq!(hub.transfers().len(), 2);
+    assert!(hub.transfers().iter().all(|t| !t.stored));
+    assert!(other_hub.transfers().is_empty());
     assert!(hub.send_clip(&root.0, &image(&desktop, 8)).is_err());
     let pair_id = hub.space_id().to_owned();
     assert_eq!(
@@ -1235,6 +1238,16 @@ async fn manual_phone_receives_only_explicit_sends() {
     .await;
     assert!(find(&mobile, "inbox only fixture").is_none());
     let entry = mobile.store().inbox_items().unwrap().remove(0);
+    wait("only the paired phone confirms committed storage", || {
+        restarted
+            .transfers()
+            .iter()
+            .any(|t| t.sequence == 3 && t.stored)
+    })
+    .await;
+    assert!(other_hub.transfers().is_empty());
+    restarted.clear_transfers();
+    assert!(restarted.transfers().is_empty());
     mobile.finish_inbox(&entry.0, false).unwrap();
     assert!(mobile.store().inbox_items().unwrap().is_empty());
     assert!(find(&mobile, "inbox only fixture").is_none());
