@@ -74,7 +74,7 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
     return () => {
       alive = false;
     };
-  }, [id]);
+  }, [id, summary?.last_seen_at]);
 
   if (!summary) return <NoSelection />;
   const clip: Clip | null = full && full.id === summary.id ? { ...full, ...summary } : null;
@@ -128,7 +128,7 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
           <FavoriteName key={favoriteName(s)} clip={s} />
         )}
 
-        {hasActions && !isAndroid && clip?.text && (
+        {hasActions && !isAndroid && clip?.text && full?.last_seen_at === s.last_seen_at && (
           <TextWorkbench key={s.id + ":" + s.last_seen_at} source={clip.text} summary={s}
             phones={s.kind === "text" || s.kind === "link" ? phones : []} toast={toast} />
         )}
@@ -198,9 +198,20 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
                   : `${s.copy_count} times · first on ${shortDate(s.created_at)}`}
               </span>
             </Row>
+            {isTauri && !isAndroid && !s.masked && !trash && s.kind !== "sensitive" && (
+              <LocalLabels key={s.id + ":" + s.last_seen_at} summary={s} toast={toast} />
+            )}
             {isTauri && !isAndroid && !s.masked && !trash && <CopyDates key={s.id+":"+s.copy_count} id={s.id} />}
             {hasActions && isTauri && !isAndroid && <LocalDeadline key={s.id+":"+s.last_seen_at} summary={s} toast={toast} />}
-            {sheet && <Row label="Tab-separated">{sheet.rows} rows × {sheet.columns} columns · Plain text keeps tabs, without cell styling</Row>}
+            {sheet && <Row label="Tab-separated">
+              <div className="max-w-64 space-y-1">
+                <p>{sheet.rows} rows × {sheet.columns} columns · Plain text keeps tabs without cell styling.</p>
+                {hasActions && isTauri && !isAndroid && <Button size="sm" onClick={() =>
+                  void api.copyTable(s.id, s.last_seen_at).then(() => toast("Copied table and plain text"), e => toast(errorMessage(e)))}>
+                  Copy as table
+                </Button>}
+              </div>
+            </Row>}
             {clip?.html && <Row label="Format">Rich text · HTML stays local</Row>}
             {s.expires_at && <Row label="Expires">in {untilLabel(s.expires_at)}</Row>}
             {trash && s.deleted_at && <Row label="Deleted">{fullDate(s.deleted_at)}</Row>}
@@ -598,6 +609,54 @@ export function CodeBlock({ code, lang }: { code: string; lang: string | null })
       </div>
     </div>
   );
+}
+
+function LocalLabels({summary, toast}: {summary: ClipSummary; toast: (message: string) => void}) {
+  const [labels, setLabels] = useState<string[]>([]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const { id, last_seen_at: seen } = summary;
+  useEffect(() => {
+    let current = true;
+    void api.localLabels(id, seen).then(
+      values => { if (current) { setLabels(values); setBusy(false); } },
+      () => { if (current) setFailed(true); }
+    );
+    return () => { current = false; };
+  }, [id, seen]);
+
+  async function change(label: string, add: boolean) {
+    if (busy || !label.trim()) return;
+    setBusy(true);
+    try {
+      setLabels(await api.localLabels(id, seen, [label, add]));
+      if (add) setInput("");
+    } catch (e) {
+      toast(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Row label="Local labels">
+    {failed ? "Unavailable" : <div className="max-w-60 space-y-1">
+      <div className="flex flex-wrap gap-1">
+        {labels.map(label => <button key={label} disabled={busy} aria-label={"Remove label " + label}
+          className="max-w-full truncate rounded bg-panel px-2 py-1 hover:text-danger"
+          title={'Search with ? label:"' + label + '"'} onClick={() => void change(label, false)}>
+          <bdi>{label}</bdi> ×
+        </button>)}
+      </div>
+      <form className="flex gap-1" onSubmit={e => {e.preventDefault(); void change(input, true);}}>
+        <input className="min-w-0 flex-1 border-b border-line" aria-label="New local label"
+          maxLength={48} placeholder="Add a label" value={input} disabled={busy}
+          onChange={e => setInput(e.target.value)} />
+        <Button size="sm" type="submit" disabled={busy || !input.trim()}>Add</Button>
+      </form>
+      <p className="text-xs text-fg-3">Only on this device. Labels do not keep clips from expiring.</p>
+    </div>}
+  </Row>;
 }
 
 function LocalDeadline({summary:s,toast}:{summary:ClipSummary;toast:(s:string)=>void}) {
@@ -1145,6 +1204,7 @@ function TextWorkbench({ source, summary, phones, toast }: {
   const [editing, setEditing] = useState(false);
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState(source);
+  const [saving, setSaving] = useState(false);
   const [selection, setSelection] = useState("");
   const [status, setStatus] = useState("");
   const [confirm, setConfirm] = useState<{ id: string; text: string } | null>(null);
@@ -1153,21 +1213,43 @@ function TextWorkbench({ source, summary, phones, toast }: {
   const find = (forward: boolean) => {
     const el = field.current;
     if (!el || !query) return;
-    let i = forward ? draft.indexOf(query, el.selectionEnd) : el.selectionStart ? draft.lastIndexOf(query, el.selectionStart - 1) : -1;
-    if (i < 0) i = forward ? draft.indexOf(query) : draft.lastIndexOf(query);
+    // Textarea selection offsets count CRLF as a single newline.
+    const text = el.value;
+    let i = forward ? text.indexOf(query, el.selectionEnd) : el.selectionStart ? text.lastIndexOf(query, el.selectionStart - 1) : -1;
+    if (i < 0) i = forward ? text.indexOf(query) : text.lastIndexOf(query);
     if (i < 0) { setStatus("No match"); return; }
     el.focus();
     el.setSelectionRange(i, i + query.length);
     setSelection(query);
-    setStatus("Line " + draft.slice(0, i).split("\n").length);
+    setStatus("Line " + text.slice(0, i).split("\n").length);
     setConfirm(null);
   };
   const failed = (e: unknown) => toast(errorMessage(e));
+  const close = () => {
+    setEditing(false);
+    setDraft(source);
+    setQuery("");
+    setConfirm(null);
+    setSelection("");
+    setStatus("");
+  };
+  const save = async () => {
+    setSaving(true);
+    try {
+      await api.saveDraft(summary.id, source, summary.last_seen_at, draft);
+      close();
+      toast("Saved a new clip on this device only");
+    } catch (e) {
+      failed(e);
+    } finally {
+      setSaving(false);
+    }
+  };
   if (!editing) return <div className="flex flex-wrap gap-2 px-5 pt-3">
     <Button size="sm" onClick={() => setEditing(true)}>Find or edit once</Button>
     {phones.map(p => <Button key={p.pair_id} size="sm" onClick={() => { setEditing(true); setConfirm({ id:p.pair_id, text:source }); }}>Send to {p.name}…</Button>)}
   </div>;
-  return <div className="space-y-2 px-5 pt-3 text-xs">
+  return <fieldset disabled={saving} className="min-w-0 space-y-2 px-5 pt-3 text-xs">
     <div className="flex flex-wrap items-center gap-2">
       <input className="min-w-0 flex-1" aria-label="Find within item" placeholder="Find within item" value={query} onChange={e => setQuery(e.target.value)} />
       <Button size="sm" onClick={() => find(false)}>Previous</Button>
@@ -1177,15 +1259,18 @@ function TextWorkbench({ source, summary, phones, toast }: {
     <textarea ref={field} dir="auto" className="h-40 w-full rounded border border-line p-2" aria-label="Temporary plain text" spellCheck={false} value={draft}
       onSelect={e => { const el = e.currentTarget; setSelection(el.value.slice(el.selectionStart, el.selectionEnd)); setConfirm(null); }}
       onChange={e => { setDraft(e.target.value); setConfirm(null); setSelection(""); setStatus(""); }} />
-    <p>Temporary plain text. Edits won’t change history. Select original text to send just that passage.</p>
+    <p>Copy once leaves history unchanged. Save as new keeps the entire edit on this device only.</p>
     <div className="flex flex-wrap gap-2">
       <Button size="sm" disabled={!draft} onClick={() => void api.copyDraft(summary.id, source, summary.last_seen_at, selection || draft).then(() => toast("Copied for pasting"), failed)}>
         {selection ? "Copy selection" : "Copy once"}
       </Button>
+      {draft !== source && <Button size="sm" disabled={!draft.trim()} onClick={() => void save()}>
+        {saving ? "Saving…" : "Save as new"}
+      </Button>}
       {!confirm && draft === source && phones.map(p => <Button key={p.pair_id} size="sm" onClick={() => setConfirm({ id:p.pair_id, text:selection || source })}>
         Review {selection ? "selection" : "full text"} for {p.name}
       </Button>)}
-      <Button size="sm" onClick={() => { setEditing(false); setDraft(source); setConfirm(null); setSelection(""); setStatus(""); }}>Cancel</Button>
+      <Button size="sm" onClick={close}>Cancel</Button>
     </div>
     {confirm && phone && <>
       <pre dir="auto" className="max-h-40 overflow-auto whitespace-pre-wrap break-words">{confirm.text}</pre>
@@ -1194,5 +1279,5 @@ function TextWorkbench({ source, summary, phones, toast }: {
         void syncApi.sendPhone(phone.pair_id, summary.id, source, summary.last_seen_at, confirm.text).then(() => toast("Queued for " + phone.name), failed);
       }}>Send exactly this to {phone.name}</Button>
     </>}
-  </div>;
+  </fieldset>;
 }

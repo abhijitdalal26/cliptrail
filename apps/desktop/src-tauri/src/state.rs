@@ -45,6 +45,7 @@ pub struct CaptureState {
 pub struct Hotkeys {
     pub picker: Option<Shortcut>,
     pub dashboard: Option<Shortcut>,
+    pub favorites: Vec<(Shortcut, String)>,
 }
 
 /// Pipeline + settings + capture pause: everything capture and the UI share.

@@ -73,6 +73,7 @@ pub fn start_if_enabled(app: &AppHandle) {
 
 #[derive(Serialize)]
 struct Phone {
+    transfers: Vec<clipd_sync::hub::TransferStatus>,
     policy: String,
     online: bool,
     last_seen: Option<i64>,
@@ -91,6 +92,7 @@ fn phones(sync: &SyncState) -> CmdResult<Vec<Phone>> {
             .filter(|d| !d.is_self && d.revoked_at.is_none())
         {
             phones.push(Phone {
+                transfers: hub.transfers(),
                 policy: hub.phone_policy().map_err(|_| "Cannot read phone policy")?,
                 online: device.online,
                 last_seen: device.last_seen,
@@ -198,6 +200,16 @@ pub fn phone_policy(app: AppHandle, pair_id: String, policy: String) -> CmdResul
         .ok_or("Phone is no longer paired")?
         .set_phone_policy(&policy)
         .map_err(|_| "Could not save phone policy".into())
+}
+
+#[tauri::command]
+pub fn phone_clear_transfers(app: AppHandle, pair_id: String) -> CmdResult<()> {
+    let sync = app.state::<SyncState>();
+    let hubs = lock(&sync.manual);
+    hubs.get(&pair_id)
+        .ok_or("Phone is no longer paired")?
+        .clear_transfers();
+    Ok(())
 }
 
 #[tauri::command]

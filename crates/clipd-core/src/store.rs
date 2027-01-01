@@ -15,6 +15,14 @@ use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
 use crate::model::*;
 
+/// Priority for shared references. Only files used solely by Trash are reclaimable there.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum MediaUse {
+    Trash,
+    History,
+    Protected,
+}
+
 fn search_terms(input: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut term = String::new();
@@ -102,6 +110,13 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS inbox_settings(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL);
      CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,hash BLOB UNIQUE NOT NULL, body TEXT,revision INTEGER NOT NULL,received INTEGER NOT NULL);
      CREATE INDEX IF NOT EXISTS inbox_age ON inbox(received);",
+    "CREATE TABLE IF NOT EXISTS clip_labels(
+        clip_pk INTEGER NOT NULL REFERENCES clips(pk) ON DELETE CASCADE,
+        label TEXT NOT NULL, PRIMARY KEY(clip_pk,label)
+     ) WITHOUT ROWID;
+     CREATE INDEX IF NOT EXISTS by_label ON clip_labels(label,clip_pk);
+     CREATE TRIGGER IF NOT EXISTS clear_private_labels AFTER UPDATE OF masked ON clips
+       WHEN new.masked=1 BEGIN DELETE FROM clip_labels WHERE clip_pk=new.pk; END;",
 ];
 
 const SCHEMA_V10: &str = r#"
@@ -468,6 +483,50 @@ impl Store {
             .optional()?)
     }
 
+    /// Image references for the storage estimate. Callers must enumerate
+    /// managed directories independently and never open a database path.
+    pub fn media_references(
+        &self,
+    ) -> Result<std::collections::HashMap<std::path::PathBuf, MediaUse>> {
+        let db = self.conn();
+        let mut stmt = db.prepare(
+            "SELECT image_path, thumb_path, pinned OR collection_id IS NOT NULL, 0
+             FROM clips WHERE image_path IS NOT NULL OR thumb_path IS NOT NULL
+             UNION ALL SELECT image_path, thumb_path, 0, 1 FROM trash
+             WHERE image_path IS NOT NULL OR thumb_path IS NOT NULL",
+        )?;
+        let mut refs = std::collections::HashMap::new();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let usage = if row.get::<_, bool>(3)? {
+                MediaUse::Trash
+            } else if row.get::<_, bool>(2)? {
+                MediaUse::Protected
+            } else {
+                MediaUse::History
+            };
+            let (image, thumb) = file_pair(row)?;
+            for path in [image, thumb].into_iter().flatten() {
+                let entry = refs.entry(std::path::PathBuf::from(path)).or_insert(usage);
+                *entry = usage.max(*entry);
+            }
+        }
+        Ok(refs)
+    }
+
+    /// A confirmed replay changes local recency only. Re-ingesting the
+    /// clipboard here could erase HTML, re-share a clip or revive a deletion.
+    pub fn note_reuse(&self, id: &str, at: Millis) -> Result<bool> {
+        self.quiet(|db| {
+            Ok(db.execute(
+                "UPDATE clips SET last_seen_at=max(last_seen_at,?2), copy_count=copy_count+1
+             WHERE id=?1 AND masked=0 AND kind!='sensitive'
+             AND (expires_at IS NULL OR expires_at>unixepoch('subsec')*1000)",
+                params![id, at],
+            )? == 1)
+        })
+    }
+
     /// Bump an existing clip (same effect as an `upsert` that hits a
     /// duplicate) without building a full [`NewClip`]. Returns its id, or
     /// None if no clip has this hash.
@@ -522,6 +581,8 @@ impl Store {
                             && !t.starts_with("ext:")
                             && !t.starts_with("kind:")
                             && !t.starts_with("source:")
+                            && !t.starts_with("label:")
+                            && !t.starts_with("expires:")
                             && t != "copies:all"
                     })
                     .map(|i| terms.remove(i));
@@ -530,6 +591,54 @@ impl Store {
         let result = Self::list_on(&conn, &query, &terms);
         conn.progress_handler(0, None::<fn() -> bool>)?;
         result
+    }
+
+    /// Labels never modify pinning, collection membership or the sync journal.
+    pub fn labels(
+        &self,
+        id: &str,
+        seen: Millis,
+        edit: Option<(&str, bool)>,
+    ) -> Result<Vec<String>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let pk: i64 = tx.query_row(
+            "SELECT pk FROM visible_clips WHERE id=?1 AND last_seen_at=?2 AND masked=0 AND kind!='sensitive'",
+            params![id,seen], |r| r.get(0)
+        ).optional()?.context("Clip changed or unavailable")?;
+        if let Some((raw, add)) = edit {
+            let label = raw.trim();
+            anyhow::ensure!(
+                !label.is_empty()
+                    && label.chars().count() <= 48
+                    && !label.contains('"')
+                    && !label.chars().any(char::is_control),
+                "Use up to 48 characters without double quotes or control characters"
+            );
+            if add {
+                let count: i64 = tx.query_row(
+                    "SELECT count(*) FROM clip_labels WHERE clip_pk=?1",
+                    [pk],
+                    |r| r.get(0),
+                )?;
+                anyhow::ensure!(count < 16, "Use up to 16 labels per clip");
+                tx.execute(
+                    "INSERT OR IGNORE INTO clip_labels VALUES(?1,?2)",
+                    params![pk, label],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM clip_labels WHERE clip_pk=?1 AND label=?2",
+                    params![pk, label],
+                )?;
+            }
+        }
+        let labels = tx
+            .prepare("SELECT label FROM clip_labels WHERE clip_pk=?1 ORDER BY label")?
+            .query_map([pk], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        tx.commit()?;
+        Ok(labels)
     }
 
     /// Optional local capture timestamps. Never journal or duplicate a body.
@@ -604,7 +713,14 @@ impl Store {
                 term
             };
             anyhow::ensure!(!value.is_empty(), "Missing search term");
-            if let Some(kind) = value.strip_prefix("kind:") {
+            if let Some(label) = value.strip_prefix("label:") {
+                anyhow::ensure!(!label.trim().is_empty(), "Missing label");
+                sql.push_str("EXISTS(SELECT 1 FROM clip_labels WHERE clip_pk=c.pk AND label=?)");
+                args.push(Value::Text(label.into()));
+            } else if let Some(scope) = value.strip_prefix("expires:") {
+                anyhow::ensure!(scope == "scheduled", "Use expires:scheduled");
+                sql.push_str("(c.expires_at IS NOT NULL AND c.kind='text' AND c.content_hash IN (SELECT content_hash FROM device_only))");
+            } else if let Some(kind) = value.strip_prefix("kind:") {
                 anyhow::ensure!(Kind::parse(kind).is_some(), "Unknown clip type");
                 sql.push_str("c.kind=?");
                 args.push(Value::Text(kind.into()));
@@ -1322,6 +1438,73 @@ mod tests {
         assert_eq!(
             s.conn()
                 .query_row("SELECT count(*) FROM copy_dates", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn protected_and_history_refs_override_trash_estimates() {
+        let s = Store::open_in_memory().unwrap();
+        let mut clip = text_clip("one", "sample", 12);
+        clip.image_path = Some("shared".into());
+        clip.thumb_path = Some("thumbnail".into());
+        s.upsert(clip).unwrap();
+        let path = std::path::Path::new("shared");
+        assert_eq!(s.media_references().unwrap()[path], MediaUse::History);
+        s.set_pinned("one", true).unwrap();
+        assert_eq!(s.media_references().unwrap()[path], MediaUse::Protected);
+        assert_eq!(
+            s.media_references().unwrap()[std::path::Path::new("thumbnail")],
+            MediaUse::Protected
+        );
+    }
+
+    #[test]
+    fn reuse_preserves_format_dates_and_journal() {
+        let s = Store::open_in_memory().unwrap();
+        let mut clip = text_clip("item", "sample", 12);
+        clip.html = Some("<b>sample</b>".into());
+        s.upsert(clip).unwrap();
+        s.record_copy_date("item", 12).unwrap();
+        let head = s.journal_head().unwrap();
+        assert!(s.note_reuse("item", 30).unwrap());
+        let row = s.get("item").unwrap().unwrap();
+        assert_eq!(row.html.as_deref(), Some("<b>sample</b>"));
+        assert_eq!(row.summary.last_seen_at, 30);
+        assert_eq!(s.copy_dates("item").unwrap(), [12]);
+        assert_eq!(s.journal_head().unwrap(), head);
+        s.delete("item").unwrap();
+        assert!(!s.note_reuse("item", 40).unwrap());
+    }
+
+    #[test]
+    fn independent_labels_are_local_revision_checked_and_deleted_with_parent() {
+        let s = Store::open_in_memory().unwrap();
+        s.upsert(text_clip("item", "a sample", 12)).unwrap();
+        let head = s.journal_head().unwrap();
+        assert!(s.labels("item", 11, Some(("work", true))).is_err());
+        s.labels("item", 12, Some(("work", true))).unwrap();
+        assert_eq!(
+            s.labels("item", 12, Some(("field notes", true))).unwrap(),
+            ["field notes", "work"]
+        );
+        let query = ListQuery {
+            search: Some(r#"? label:work label:"field notes""#.into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            ids(&s.list_cancellable(&query, || false).unwrap()),
+            vec!["item"]
+        );
+        s.labels("item", 12, Some(("work", false))).unwrap();
+        assert!(s.list_cancellable(&query, || false).unwrap().is_empty());
+        assert_eq!(s.journal_head().unwrap(), head);
+        s.delete("item").unwrap();
+        assert_eq!(
+            s.conn()
+                .query_row("SELECT count(*) FROM clip_labels", [], |r| r
                     .get::<_, i64>(0))
                 .unwrap(),
             0
@@ -2108,6 +2291,14 @@ mod tests {
         s.restrict_to_device(&hash).unwrap();
         s.set_local_deadline("local", now, Some(now + 60000))
             .unwrap();
+        let scheduled = ListQuery {
+            search: Some("? expires:scheduled".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            ids(&s.list_cancellable(&scheduled, || false).unwrap()),
+            vec!["local"]
+        );
         assert_eq!(retention_rows(&s.conn(), now + 1, 20).unwrap().0, 0);
         s.set_pinned("local", true).unwrap();
         s.conn()
@@ -2115,6 +2306,7 @@ mod tests {
             .unwrap();
         assert!(s.get("local").unwrap().is_none());
         assert!(s.set_local_deadline("local", now, None).is_err());
+        assert!(s.list_cancellable(&scheduled, || false).unwrap().is_empty());
         assert_eq!(s.prune_expired_counted(now).unwrap().0, 1);
         let mut secret = text_clip("secret", "secret", now);
         secret.masked = true;

@@ -10,6 +10,8 @@
 mod apkupdate;
 #[cfg(desktop)]
 mod assistants;
+#[cfg(desktop)]
+mod capture_rules;
 mod commands;
 #[cfg(desktop)]
 mod fileproto;
@@ -26,6 +28,8 @@ mod reuse;
 #[cfg(desktop)]
 mod session;
 mod settings;
+#[cfg(desktop)]
+mod sheet;
 #[cfg(desktop)]
 mod shortcuts;
 mod state;
@@ -211,13 +215,18 @@ pub fn run() {
             commands::copy_clip,
             commands::copy_joined,
             commands::copy_draft,
+            commands::save_draft,
+            sheet::copy_table,
             storage::storage_usage,
             session::private_session,
             session::session_activity,
             commands::saved_searches,
+            commands::local_labels,
+            capture_rules::preview_capture,
             commands::copy_dates,
             commands::local_deadline,
             commands::file_queue,
+            commands::review_filing,
             commands::paste_clip,
             commands::picker_format,
             commands::transform_clip,
@@ -266,6 +275,7 @@ pub fn run() {
             sync::phone_cancel_offer,
             sync::phone_send,
             sync::phone_policy,
+            sync::phone_clear_transfers,
             sync::sync_create_offer,
             sync::sync_cancel_offer,
             sync::sync_revoke,
@@ -403,16 +413,24 @@ fn on_raw_clip(app: &AppHandle, raw: RawClip) {
         }
     }
     let settings = state.settings();
-    if reuse::suppress(&raw.content, settings.fixed_reuse_order) {
+    let format = capture_rules::Format::from(&raw.content);
+    if capture_rules::blocked(&settings, raw.source_app.as_deref(), format).is_some() {
         return;
+    }
+    match reuse::classify(&raw.content, settings.fixed_reuse_order) {
+        reuse::Action::Ignore => return,
+        reuse::Action::Bump(id) => {
+            if p.store().note_reuse(&id, raw.captured_at).unwrap_or(false) {
+                commands::notify_updated(app);
+            }
+            return;
+        }
+        reuse::Action::Capture => {}
     }
     if matches!(&raw.content, clipd_core::RawContent::Image { .. })
         && storage::at_limit(settings.storage_limit_mb)
     {
         let _ = app.emit("image-budget", ());
-        return;
-    }
-    if settings.text_only && !matches!(&raw.content, clipd_core::RawContent::Text { .. }) {
         return;
     }
     let mut raw = raw;

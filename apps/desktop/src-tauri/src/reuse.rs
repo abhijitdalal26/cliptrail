@@ -1,75 +1,154 @@
-//! A short receipt covers callbacks arriving during a write and plain-text
-//! echoes from clipboard managers. Never retain the clipboard body.
+//! Short-lived replay matching. Keep no text, paths or pixel buffers.
+use crate::state::lock;
+use clipd_core::RawContent;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::state::lock;
-use clipd_core::RawContent;
-
 static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 static RECEIPT: Mutex<Option<Receipt>> = Mutex::new(None);
 
+#[derive(PartialEq)]
+pub enum Fingerprint {
+    Text(u64),
+    Files(u64),
+    Image(Vec<u8>),
+}
+
+impl Fingerprint {
+    pub fn text(text: &str) -> Self {
+        Self::Text(KEY.hash_one(text))
+    }
+    pub fn files(paths: &[String]) -> Self {
+        Self::Files(KEY.hash_one(paths))
+    }
+}
+
 struct Receipt {
-    hash: u64,
+    id: String,
+    fingerprint: Fingerprint,
     at: Instant,
     seen: bool,
 }
 
-pub fn write(text: &str, send: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<()> {
+pub fn write(
+    id: &str,
+    fingerprint: Fingerprint,
+    send: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let mut slot = lock(&RECEIPT);
     send()?;
     *slot = Some(Receipt {
-        hash: KEY.hash_one(text),
+        id: id.into(),
+        fingerprint,
         at: Instant::now(),
         seen: false,
     });
     Ok(())
 }
 
-pub fn suppress(content: &RawContent, fixed: bool) -> bool {
-    let hash = match content {
-        RawContent::Text { text, .. } => Some(KEY.hash_one(text)),
-        _ => None,
-    };
-    check(&mut lock(&RECEIPT), hash, fixed, Instant::now())
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    Capture,
+    Ignore,
+    Bump(String),
 }
 
-fn check(slot: &mut Option<Receipt>, hash: Option<u64>, fixed: bool, now: Instant) -> bool {
-    let Some(r) = slot else { return false };
-    if Some(r.hash) != hash || now.duration_since(r.at) > Duration::from_millis(800) {
+pub fn classify(content: &RawContent, fixed: bool) -> Action {
+    check(&mut lock(&RECEIPT), content, fixed, Instant::now())
+}
+
+fn check(slot: &mut Option<Receipt>, content: &RawContent, fixed: bool, now: Instant) -> Action {
+    let Some(r) = slot else {
+        return Action::Capture;
+    };
+    let matched = now.duration_since(r.at) <= Duration::from_millis(800)
+        && match (&r.fingerprint, content) {
+            (Fingerprint::Text(_), RawContent::Text { text, .. }) => {
+                r.fingerprint == Fingerprint::text(text)
+            }
+            (Fingerprint::Files(_), RawContent::Files(paths)) => {
+                r.fingerprint == Fingerprint::files(paths)
+            }
+            (
+                Fingerprint::Image(hash),
+                RawContent::Image {
+                    width,
+                    height,
+                    rgba,
+                },
+            ) => *hash == clipd_core::pipeline::image_hash(*width, *height, rgba),
+            _ => false,
+        };
+    if !matched {
         *slot = None;
-        return false;
+        return Action::Capture;
     }
     let echo = r.seen;
     r.seen = true;
-    fixed || echo
+    if fixed || echo {
+        Action::Ignore
+    } else {
+        Action::Bump(r.id.clone())
+    }
 }
 
 #[test]
 fn replay_then_echo_then_external_copy() {
     let now = Instant::now();
-    for fixed in [true, false] {
+    let samples = [
+        (
+            Fingerprint::text("sample"),
+            RawContent::Text {
+                text: "sample".into(),
+                html: None,
+            },
+        ),
+        (
+            Fingerprint::files(&["a".into(), "b".into()]),
+            RawContent::Files(vec!["a".into(), "b".into()]),
+        ),
+        (
+            Fingerprint::Image(clipd_core::pipeline::image_hash(1, 1, &[1; 4])),
+            RawContent::Image {
+                width: 1,
+                height: 1,
+                rgba: vec![1; 4],
+            },
+        ),
+    ];
+    for (fingerprint, content) in samples {
         let mut slot = Some(Receipt {
-            hash: 1,
+            id: "id".into(),
+            fingerprint,
             at: now,
             seen: false,
         });
-        assert_eq!(check(&mut slot, Some(1), fixed, now), fixed);
-        assert!(check(&mut slot, Some(1), fixed, now));
-        assert!(!check(
-            &mut slot,
-            Some(1),
-            fixed,
-            now + Duration::from_secs(1)
-        ));
+        assert_eq!(
+            check(&mut slot, &content, false, now),
+            Action::Bump("id".into())
+        );
+        assert_eq!(check(&mut slot, &content, false, now), Action::Ignore);
+        assert_eq!(
+            check(&mut slot, &content, false, now + Duration::from_secs(1)),
+            Action::Capture
+        );
         assert!(slot.is_none());
     }
     let mut slot = Some(Receipt {
-        hash: 1,
+        id: "id".into(),
+        fingerprint: Fingerprint::text("a"),
         at: now,
         seen: false,
     });
-    assert!(!check(&mut slot, Some(2), true, now));
-    assert!(!check(&mut slot, Some(1), true, now));
+    let raw = RawContent::Text {
+        text: "a".into(),
+        html: None,
+    };
+    assert_eq!(check(&mut slot, &raw, true, now), Action::Ignore);
+    assert_eq!(
+        check(&mut slot, &RawContent::Files(vec![]), true, now),
+        Action::Capture
+    );
+    assert_eq!(check(&mut slot, &raw, true, now), Action::Capture);
 }

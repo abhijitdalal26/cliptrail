@@ -35,6 +35,7 @@ interface Props {
   /** Phone layout: touch wording in the empty state. */
   mobile?: boolean;
   queue?: string[];
+  filing?: boolean;
   onToggleQueue?: (clip: ClipSummary) => void;
   onActiveOption?: (id: string | null) => void;
   onLoadMore: () => void;
@@ -161,6 +162,7 @@ export const Timeline = forwardRef<TimelineHandle, Props>(function Timeline(p, r
                     onCopy={p.onCopy}
                     onTogglePin={p.onTogglePin}
                     queued={p.queue?.includes(r.clip.id)}
+                    filing={p.filing}
                     onToggleQueue={p.onToggleQueue}
                     readOnly={p.trash}
                     mobile={p.mobile}

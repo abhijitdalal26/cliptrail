@@ -66,6 +66,9 @@ export interface LockView {
 
 export const api = {
   listClips: (query: ListQuery) => call<ClipSummary[]>("list_clips", { query }),
+  favoriteChoices: () => call<ClipSummary[]>("list_clips", {
+    query: { pinned_only: true, limit: 50 }, favoriteChoices: true,
+  }),
   getClip: (id: string) => call<Clip | null>("get_clip", { id }),
   stats: () => call<Stats>("stats"),
   dayCounts: (from: number, to: number) => call<DayCount[]>("day_counts", { from, to }),
@@ -125,15 +128,21 @@ export const api = {
   setAutostart: (enabled: boolean) => call<void>("set_autostart", { enabled }),
   /** Quit the app (desktop); the way out when the tray icon is hidden. */
   quitApp: () => call<void>("quit_app"),
-  fileQueue: (items:[string,number,number][],collection:string) => call<string[]>("file_queue",{items,collection}),
+  reviewFiling: (ids: string[]) => call<ClipSummary[]>("review_filing", { ids }),
+  fileQueue: (items: [string, number, number][], collection: string) => call<string[]>("file_queue", { items, collection }),
   localDeadline: (id:string,seen:number,deadline:number|null) => call<void>("local_deadline",{id,seen,deadline}),
   privateSession: (enabled?:boolean) => call<boolean>("private_session",{enabled}),
   sessionActivity: () => call<void>("session_activity"),
   inbox: (expanded:boolean,enabled?:boolean,action?:[string,boolean]) => call<[boolean,[string,string][]]>("phone_inbox",{expanded,enabled,action}),
-  storageUsage: () => call<[number,number,number]>("storage_usage"),
+  storageUsage: () => call<[number,number,number,number,number]>("storage_usage"),
   copyDates: (id:string) => call<number[]>("copy_dates",{id}),
+  previewCapture: (source: string, format: string) => call<string>("preview_capture", {source, format}),
+  copyTable: (id: string, revision: number) => call<void>("copy_table", { id, revision }),
+  localLabels: (id: string, seen: number, edit?: [string, boolean]) =>
+    call<string[]>("local_labels", { id, seen, edit }),
   savedSearches: (name?: string, expression?: string) => call<[string,string][]>("saved_searches", { name, expression }),
   copyDraft: (id: string, original: string, revision: number, draft: string) => call<void>("copy_draft", { id, original, revision, draft }),
+  saveDraft: (id: string, original: string, revision: number, draft: string) => call<void>("save_draft", { id, original, revision, draft }),
   skipNext: (armed: boolean) => call<void>("skip_next_copy", { armed }),
   captureState: () => call<CaptureState>("capture_state"),
   /** minutes = null: until resumed. */

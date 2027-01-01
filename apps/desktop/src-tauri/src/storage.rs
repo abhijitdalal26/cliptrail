@@ -53,8 +53,47 @@ pub fn at_limit(mb: u32) -> bool {
 }
 
 #[tauri::command]
-pub async fn storage_usage(app: AppHandle) -> Result<[u64; 3], String> {
-    crate::commands::blocking(move || refresh(&app)).await
+pub async fn storage_usage(app: AppHandle) -> Result<[u64; 5], String> {
+    let pipeline = crate::commands::pipeline(&app)?;
+    crate::commands::blocking(move || {
+        let [db, images, thumbs] = refresh(&app)?;
+        let state = app.state::<AppState>();
+        let root = &state.data_dir;
+        let refs = pipeline
+            .store()
+            .media_references()
+            .map_err(|_| "Storage estimate unavailable")?;
+        let [protected, trash] =
+            breakdown(root, &refs).map_err(|_| "Storage estimate unavailable")?;
+        Ok([db, images, thumbs, protected, trash])
+    })
+    .await
+}
+
+use clipd_core::store::MediaUse;
+use std::{collections::HashMap, path::PathBuf};
+
+fn breakdown(root: &Path, refs: &HashMap<PathBuf, MediaUse>) -> io::Result<[u64; 2]> {
+    let mut counts = [0u64; 2];
+    for subdir in ["images", "thumbs"] {
+        let dir = root.join(subdir);
+        match dir.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+            _ => {}
+        }
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            let index = match refs.get(&path) {
+                Some(MediaUse::Protected) => 0,
+                Some(MediaUse::Trash) => 1,
+                _ => continue,
+            };
+            counts[index] = counts[index].saturating_add(bytes(&path, false)?);
+        }
+    }
+    Ok(counts)
 }
 
 #[test]
@@ -66,5 +105,12 @@ fn count_owned_files_only() {
         fs::write(root.join(file), [0; 10]).unwrap();
     }
     assert_eq!(measure(&root).unwrap(), [20, 10, 0]);
+    let mut refs = HashMap::from([
+        (root.join("images/a"), MediaUse::Protected),
+        (root.join("export"), MediaUse::Trash),
+    ]);
+    assert_eq!(breakdown(&root, &refs).unwrap(), [10, 0]);
+    refs.insert(root.join("images/a"), MediaUse::Trash);
+    assert_eq!(breakdown(&root, &refs).unwrap(), [0, 10]);
     fs::remove_dir_all(root).unwrap();
 }

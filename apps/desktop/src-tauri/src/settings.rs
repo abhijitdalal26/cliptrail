@@ -41,6 +41,8 @@ pub enum PickerLocation {
 #[serde(default)]
 pub struct Settings {
     pub picker_location: PickerLocation,
+    /// Stable local clip IDs only. Never persist aliases or bodies here.
+    pub favorite_slots: [Option<String>; 3],
     pub picker_shortcut: String,
     /// None = no dashboard hotkey.
     pub dashboard_shortcut: Option<String>,
@@ -64,6 +66,9 @@ pub struct Settings {
     pub skip_next: bool,
     pub withheld: bool,
     pub text_only: bool,
+    pub ignore_images: bool,
+    pub ignore_files: bool,
+    pub text_only_apps: Vec<String>,
     pub keep_copy_dates: bool,
     pub plain_destinations: Vec<String>,
     pub fixed_reuse_order: bool,
@@ -92,6 +97,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             picker_location: PickerLocation::Monitor,
+            favorite_slots: Default::default(),
             picker_shortcut: DEFAULT_PICKER_SHORTCUT.into(),
             dashboard_shortcut: Some(DEFAULT_DASHBOARD_SHORTCUT.into()),
             theme: Theme::System,
@@ -110,6 +116,9 @@ impl Default for Settings {
             skip_next: false,
             withheld: false,
             text_only: false,
+            ignore_images: false,
+            ignore_files: false,
+            text_only_apps: vec![],
             keep_copy_dates: false,
             plain_destinations: Vec::new(),
             fixed_reuse_order: false,
@@ -142,7 +151,19 @@ impl Settings {
             }
             merged[field] = value.clone();
         }
-        *self = serde_json::from_value(merged).map_err(|_| "Invalid settings value")?;
+        let next: Settings =
+            serde_json::from_value(merged).map_err(|_| "Invalid settings value")?;
+        if next.text_only_apps.len() > 64
+            || next.text_only_apps.iter().any(|s| {
+                s.trim().is_empty()
+                    || s.len() > 255
+                    || s.contains(['/', '\\', ':'])
+                    || s.chars().any(char::is_control)
+            })
+        {
+            return Err("Use up to 64 application names without paths".into());
+        }
+        *self = next;
         Ok(())
     }
 
@@ -182,6 +203,11 @@ impl Settings {
         apps.sort();
         apps.dedup();
         self.excluded_apps = apps;
+        for name in &mut self.text_only_apps {
+            *name = name.trim().to_lowercase();
+        }
+        self.text_only_apps.sort();
+        self.text_only_apps.dedup();
         self.sensitive_ttl_minutes = self.sensitive_ttl_minutes.clamp(1, 60 * 24 * 30);
         self.retention_days = self.retention_days.filter(|d| *d > 0);
         self.max_image_mb = self.max_image_mb.min(2048);
@@ -212,6 +238,7 @@ mod tests {
     fn settings_from_older_versions_get_new_defaults() {
         // v0.1.2 wrote neither field: keep the tray icon, show the welcome once.
         let s: Settings = serde_json::from_str(r#"{"picker_shortcut":"Ctrl+Shift+V"}"#).unwrap();
+        assert_eq!(s.favorite_slots, [None, None, None]);
         assert_eq!(s.picker_shortcut, "Ctrl+Shift+V");
         assert!(s.excluded_apps.iter().any(|a| a == "bitwarden.exe"));
         assert!(s.show_tray_icon);

@@ -67,6 +67,37 @@ fn on_tray(tray: &TrayIcon, event: TrayIconEvent) {
     }
 }
 
+fn eligible_favorite(c: &ClipSummary) -> bool {
+    c.pinned
+        && c.alias.is_some()
+        && !c.masked
+        && c.expires_at.is_none()
+        && !matches!(c.kind, Kind::Sensitive | Kind::Image | Kind::File)
+}
+
+/// Resolve the ID against the current unlocked store on every activation.
+/// A stale menu or shortcut can never fall through to a different pin.
+pub(crate) fn copy_favorite(app: &AppHandle, id: String) {
+    let core = app.state::<AppState>().core_arc();
+    std::thread::spawn(move || {
+        if let Ok(p) = core.pipeline()
+            && let Ok(Some(c)) = p.store().get(&id)
+            && eligible_favorite(&c.summary)
+            && let Some(text) = c.text
+            && core
+                .pipeline()
+                .is_ok_and(|current| std::sync::Arc::ptr_eq(&p, &current))
+        {
+            let _ = crate::reuse::write(&id, crate::reuse::Fingerprint::text(&text), || {
+                clipd_capture::write_clip(clipd_capture::WriteContent::Text {
+                    text: &text,
+                    html: None,
+                })
+            });
+        }
+    });
+}
+
 fn on_menu(app: &AppHandle, event: MenuEvent) {
     let id = event.id().as_ref();
     let state = app.state::<AppState>();
@@ -101,26 +132,8 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
         }
         "quit" => app.exit(0),
         other => {
-            if let Some(id) = other.strip_prefix("favorite:")
-                && let Ok(p) = state.pipeline()
-            {
-                let id = id.to_owned();
-                std::thread::spawn(move || {
-                    if let Ok(Some(c)) = p.store().get(&id)
-                        && c.summary.pinned
-                        && !c.summary.masked
-                        && c.summary.expires_at.is_none()
-                        && !matches!(c.summary.kind, Kind::Sensitive | Kind::Image | Kind::File)
-                        && let Some(text) = c.text
-                    {
-                        let _ = crate::reuse::write(&text, || {
-                            clipd_capture::write_clip(clipd_capture::WriteContent::Text {
-                                text: &text,
-                                html: None,
-                            })
-                        });
-                    }
-                });
+            if let Some(id) = other.strip_prefix("favorite:") {
+                copy_favorite(app, id.to_owned());
                 return;
             }
             if let Some(clip_id) = other.strip_prefix("recent:")
@@ -269,12 +282,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .unwrap_or_default();
     let named = favorites
         .iter()
-        .filter(|c| {
-            c.alias.is_some()
-                && !c.masked
-                && c.expires_at.is_none()
-                && !matches!(c.kind, Kind::Sensitive | Kind::File | Kind::Image)
-        })
+        .filter(|c| eligible_favorite(c))
         .take(10)
         .map(|c| {
             item(
@@ -380,4 +388,53 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &quit,
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_copy_rechecks_eligibility() {
+        let clip: ClipSummary = serde_json::from_value(serde_json::json!({
+            "id": "test", "alias": "name", "kind": "text", "preview": "",
+            "truncated": false, "char_count": 1, "line_count": 1, "files": [],
+            "device_id": "local", "created_at": 1, "last_seen_at": 1,
+            "copy_count": 1, "pinned": true, "masked": false
+        }))
+        .unwrap();
+        assert!(eligible_favorite(&clip));
+        for invalid in [
+            ClipSummary {
+                pinned: false,
+                ..clip.clone()
+            },
+            ClipSummary {
+                alias: None,
+                ..clip.clone()
+            },
+            ClipSummary {
+                masked: true,
+                ..clip.clone()
+            },
+            ClipSummary {
+                expires_at: Some(42),
+                ..clip.clone()
+            },
+            ClipSummary {
+                kind: Kind::Sensitive,
+                ..clip.clone()
+            },
+            ClipSummary {
+                kind: Kind::Image,
+                ..clip.clone()
+            },
+            ClipSummary {
+                kind: Kind::File,
+                ..clip
+            },
+        ] {
+            assert!(!eligible_favorite(&invalid));
+        }
+    }
 }

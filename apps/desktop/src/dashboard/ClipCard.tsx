@@ -27,6 +27,7 @@ interface Props {
   clip: ClipSummary;
   selected: boolean;
   queued?: boolean;
+  filing?: boolean;
   onToggleQueue?: (clip: ClipSummary) => void;
   onSelect: (id: string) => void;
   onCopy: (id: string) => Promise<boolean>;
@@ -37,7 +38,7 @@ interface Props {
   mobile?: boolean;
 }
 
-export const ClipCard = memo(function ClipCard({ clip, selected, queued, onToggleQueue, onSelect, onCopy, onTogglePin, readOnly, mobile }: Props) {
+export const ClipCard = memo(function ClipCard({ clip, selected, queued, filing, onToggleQueue, onSelect, onCopy, onTogglePin, readOnly, mobile }: Props) {
   if (mobile && !readOnly) return <MobileCard clip={clip} onSelect={onSelect} onCopy={onCopy} />;
   return (
     <div
@@ -70,10 +71,13 @@ export const ClipCard = memo(function ClipCard({ clip, selected, queued, onToggl
       </div>
       {!readOnly && (
         <div className="absolute top-2 right-2 flex items-center gap-0.5">
-          {onToggleQueue && canQueue(clip) && (
-            <RowButton label={queued ? "Remove from paste queue" : "Add to paste queue"}
+          {onToggleQueue && (canQueue(clip) || (filing && queued)) && (
+            <RowButton label={filing ? (queued ? "Deselect for filing" : "Select for filing") :
+              (queued ? "Remove from paste queue" : "Add to paste queue")}
               pressed={queued} onClick={() => onToggleQueue(clip)}>
-              {queued ? <ListChecks size={15} className="text-accent-text" /> : <ListPlus size={15} />}
+              {filing ? <span className={cx("grid size-4 place-items-center rounded border", queued && "bg-accent text-white")}>
+                {queued && <Check size={14} />}
+              </span> : queued ? <ListChecks size={15} className="text-accent-text" /> : <ListPlus size={15} />}
             </RowButton>
           )}
           <RowButton label="Copy" onClick={() => onCopy(clip.id)}>

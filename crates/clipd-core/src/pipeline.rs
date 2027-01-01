@@ -242,18 +242,7 @@ impl Pipeline {
 
     /// True if copies from `app` (an executable name or path) are dropped.
     pub fn is_excluded_app(&self, app: &str) -> bool {
-        let name = app
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or(app)
-            .trim()
-            .to_lowercase();
-        !name.is_empty()
-            && self
-                .config
-                .excluded_apps
-                .iter()
-                .any(|pat| wildcard_match(&pat.to_lowercase(), &name))
+        matches_source(&self.config.excluded_apps, app)
     }
 
     /// Preserve a local restriction when a clipboard action produces a
@@ -285,6 +274,70 @@ impl Pipeline {
             }
         }
         Ok(())
+    }
+
+    /// Explicit plain-text save. A normal ingest can bump an unrelated row or
+    /// replace its HTML. Only insert a fresh row, under the same write lock as
+    /// source validation and the device-only marker.
+    pub fn save_draft(
+        &self,
+        id: &str,
+        original: &str,
+        revision: Millis,
+        draft: &str,
+    ) -> Result<String> {
+        anyhow::ensure!(
+            draft.len() <= self.config.max_text_bytes.min(2 * 1024 * 1024)
+                && !draft.trim().is_empty(),
+            "Choose up to 2 MiB of nonblank text"
+        );
+        let hash = text_hash(draft);
+        let class = classify_text(draft);
+        let masked = class.kind == Kind::Sensitive;
+        let new_id = Ulid::generate().to_string();
+        let chars = draft.chars().count() as i64;
+        let lines = draft.lines().count().max(1) as i64;
+        self.store.quiet(|conn| {
+            let now = now_millis();
+            let expiry: Option<Millis> = conn
+                .query_row(
+                    "SELECT expires_at FROM clips WHERE id=?1 AND last_seen_at=?2 AND text=?3
+                 AND masked=0 AND kind NOT IN ('sensitive','file','image')
+                 AND (expires_at IS NULL OR expires_at>?4)",
+                    params![id, revision, original, now],
+                    |row| row.get(0),
+                )
+                .context("Clip changed. Reopen it.")?;
+            let expiry = expiry
+                .into_iter()
+                .chain(masked.then(|| now.saturating_add(self.config.sensitive_ttl_ms)))
+                .min();
+            conn.execute(
+                "INSERT OR IGNORE INTO device_only(content_hash) VALUES(?1)",
+                [&hash],
+            )?;
+            let inserted = conn.execute(
+                "INSERT INTO clips(id,content_hash,kind,subkind,text,char_count,line_count,
+                 device_id,created_at,last_seen_at,masked,expires_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11)
+                 ON CONFLICT(content_hash) DO NOTHING",
+                params![
+                    new_id,
+                    hash,
+                    class.kind.as_str(),
+                    class.subkind,
+                    draft,
+                    chars,
+                    lines,
+                    self.config.device_id,
+                    now,
+                    masked,
+                    expiry
+                ],
+            )?;
+            anyhow::ensure!(inserted == 1, "This text already exists in history");
+            Ok(new_id)
+        })
     }
 
     pub fn ingest(&self, raw: RawClip) -> Result<IngestOutcome> {
@@ -434,10 +487,7 @@ impl Pipeline {
         if width == 0 || height == 0 || expected != Some(rgba.len()) {
             return Ok(skipped("invalid image buffer"));
         }
-        let content_hash = hash_parts(
-            b"image",
-            &[&width.to_le_bytes(), &height.to_le_bytes(), &rgba],
-        );
+        let content_hash = image_hash(width, height, &rgba);
         if self.config.device_only {
             self.store.restrict_to_device(&content_hash)?;
         }
@@ -683,6 +733,14 @@ pub(crate) fn skipped(reason: impl Into<String>) -> IngestOutcome {
     }
 }
 
+/// Shared by image ingestion and the short-lived clipboard replay check.
+pub fn image_hash(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    hash_parts(
+        b"image",
+        &[&width.to_le_bytes(), &height.to_le_bytes(), rgba],
+    )
+}
+
 /// Dedup form of a text: CRLF → LF, trailing whitespace dropped.
 pub fn text_hash(text: &str) -> Vec<u8> {
     hash_parts(b"text", &[normalize_text(text).as_bytes()])
@@ -773,7 +831,20 @@ pub(crate) fn remove_files<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) {
     }
 }
 
-/// Case-sensitive glob with `*` only (callers lowercase both sides).
+/// Match the executable name only, without retaining paths or window titles.
+pub fn matches_source(patterns: &[String], app: &str) -> bool {
+    let name = app
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(app)
+        .trim()
+        .to_lowercase();
+    !name.is_empty()
+        && patterns
+            .iter()
+            .any(|pattern| wildcard_match(&pattern.to_lowercase(), &name))
+}
+
 fn wildcard_match(pattern: &str, text: &str) -> bool {
     let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
     let (mut pi, mut ti) = (0, 0);
@@ -849,6 +920,64 @@ mod tests {
             },
             Some("snippingtool.exe"),
         )
+    }
+
+    #[test]
+    fn draft_is_new_local_reclassified_and_preserves_deadline() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        let original = "example note";
+        let id = stored_id(p.ingest(text(original)).unwrap());
+        let rev = p.store().get(&id).unwrap().unwrap().summary.last_seen_at;
+        assert!(
+            p.save_draft(&id, original, rev, "example note\r\n")
+                .is_err()
+        );
+        assert!(!p.store().is_device_only(&text_hash(original)).unwrap());
+        let url = "https://example.org/draft";
+        let saved = p.save_draft(&id, original, rev, url).unwrap();
+        let item = p.store().get(&saved).unwrap().unwrap();
+        assert_eq!(item.summary.kind, Kind::Link);
+        assert_eq!(item.text.as_deref(), Some(url));
+        assert!(item.html.is_none() && p.store().is_device_only(&text_hash(url)).unwrap());
+        assert_eq!(p.store().live_sync_hashes(None).unwrap().len(), 1);
+        assert_eq!(p.store().get(&id).unwrap().unwrap().summary.copy_count, 1);
+        let deadline = now_millis() + 60_000;
+        p.store()
+            .conn()
+            .execute(
+                "UPDATE clips SET expires_at=?1 WHERE id=?2",
+                params![deadline, id],
+            )
+            .unwrap();
+        let secret = "ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+        let hidden = p.save_draft(&id, original, rev, secret).unwrap();
+        let item = p.store().get(&hidden).unwrap().unwrap();
+        assert!(item.summary.masked);
+        assert_eq!(item.summary.expires_at, Some(deadline));
+        assert!(
+            p.save_draft(&hidden, secret, item.summary.last_seen_at, "hidden")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn draft_refuses_stale_deleted_and_expired_sources() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        let original = "source note";
+        let id = stored_id(p.ingest(text(original)).unwrap());
+        let rev = p.store().get(&id).unwrap().unwrap().summary.last_seen_at;
+        assert!(p.save_draft(&id, "different", rev, "edit").is_err());
+        assert!(p.save_draft(&id, original, rev - 1, "edit").is_err());
+        p.store()
+            .conn()
+            .execute("UPDATE clips SET expires_at=1 WHERE id=?1", [&id])
+            .unwrap();
+        assert!(p.save_draft(&id, original, rev, "edit").is_err());
+        p.delete(&id).unwrap();
+        assert!(p.save_draft(&id, original, rev, "edit").is_err());
+        assert!(!p.store().is_device_only(&text_hash("edit")).unwrap());
     }
 
     #[test]

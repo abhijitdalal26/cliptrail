@@ -52,11 +52,18 @@ pub async fn list_clips(
     app: AppHandle,
     window: tauri::WebviewWindow,
     query: ListQuery,
+    favorite_choices: Option<bool>,
 ) -> CmdResult<Vec<ClipSummary>> {
     use std::sync::atomic::Ordering;
     let p = pipeline(&app)?;
+    // Settings and the dashboard share a window. Their refreshes must
+    // never cancel one another's queries.
+    let mut scope = window.label().to_owned();
+    if favorite_choices == Some(true) {
+        scope.push_str(":favorites");
+    }
     let generation = lock(&app.state::<AppState>().searches)
-        .entry(window.label().to_owned())
+        .entry(scope)
         .or_default()
         .clone();
     let ticket = if query.before.is_none() {
@@ -92,6 +99,30 @@ pub fn local_deadline(
 pub fn copy_dates(app: AppHandle, id: String) -> CmdResult<Vec<i64>> {
     let p = pipeline(&app)?;
     guard("copy dates", || p.store().copy_dates(&id))
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn local_labels(
+    app: AppHandle,
+    id: String,
+    seen: i64,
+    edit: Option<(String, bool)>,
+) -> CmdResult<Vec<String>> {
+    let p = pipeline(&app)?;
+    let changed = edit.is_some();
+    let labels = blocking(move || {
+        plain(p.store().labels(
+            &id,
+            seen,
+            edit.as_ref().map(|(label, add)| (label.as_str(), *add)),
+        ))
+    })
+    .await?;
+    if changed {
+        notify_updated(&app);
+    }
+    Ok(labels)
 }
 
 #[cfg(desktop)]
@@ -259,6 +290,13 @@ pub async fn set_clip_collection(
     blocking(move || plain(p.store().set_collection(&id, collection_id.as_deref()))).await?;
     notify_updated(&app);
     Ok(())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn review_filing(app: AppHandle, ids: Vec<String>) -> CmdResult<Vec<ClipSummary>> {
+    let p = pipeline(&app)?;
+    blocking(move || plain(p.store().review_filing(&ids))).await
 }
 
 #[cfg(desktop)]
@@ -481,12 +519,18 @@ fn write_format(p: &Pipeline, id: &str, plain: bool, strip_html: bool) -> CmdRes
                 },
             },
         };
-        if let WriteContent::Text { text, .. } = &content {
-            let body = *text;
-            crate::reuse::write(body, || clipd_capture::write_clip(content))
-        } else {
-            clipd_capture::write_clip(content)
-        }
+        use crate::reuse::Fingerprint;
+        let fingerprint = match &content {
+            WriteContent::Text { .. } if has_files => return clipd_capture::write_clip(content),
+            WriteContent::Text { text, .. } => Fingerprint::text(text),
+            WriteContent::Files(paths) => Fingerprint::files(paths),
+            WriteContent::ImagePng(_) => Fingerprint::Image(
+                p.store()
+                    .content_hash(id)?
+                    .ok_or_else(|| anyhow::anyhow!("Image unavailable"))?,
+            ),
+        };
+        crate::reuse::write(id, fingerprint, || clipd_capture::write_clip(content))
     })?;
     tracing::debug!(%id, kind = kind.as_str(), plain, "wrote clip to clipboard");
     Ok(kind)
@@ -580,6 +624,26 @@ pub async fn copy_joined(app: AppHandle, ids: Vec<String>, separator: String) ->
         })
     })
     .await
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn save_draft(
+    app: AppHandle,
+    id: String,
+    original: String,
+    revision: Millis,
+    draft: String,
+) -> CmdResult<()> {
+    let p = pipeline(&app)?;
+    blocking(move || {
+        guard("saving draft", || {
+            p.save_draft(&id, &original, revision, &draft)
+        })
+    })
+    .await?;
+    notify_updated(&app);
+    Ok(())
 }
 
 /// Private one-time edit or excerpt. Never record the draft in history.
@@ -1125,6 +1189,7 @@ pub async fn update_settings(
             #[cfg(desktop)]
             if before.picker_shortcut != after.picker_shortcut
                 || before.dashboard_shortcut != after.dashboard_shortcut
+                || before.favorite_slots != after.favorite_slots
             {
                 return shortcuts::apply(&app, after);
             }

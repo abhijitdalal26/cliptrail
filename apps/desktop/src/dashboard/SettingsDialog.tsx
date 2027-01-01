@@ -31,6 +31,20 @@ import { LockSection } from "./LockSection";
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [errors, setErrors] = useState<Record<string, string | null>>({});
+  const [favorites, setFavorites] = useState<{ id: string; alias: string }[]>([]);
+  useEffect(() => {
+    let revision = 0;
+    const load = () => {
+      const request = ++revision;
+      void api.favoriteChoices().then((clips) => {
+        if (request === revision) setFavorites(clips.flatMap((c) =>
+          c.pinned && c.alias && !c.masked && c.expires_at == null && !["sensitive", "file", "image"].includes(c.kind)
+            ? [{ id: c.id, alias: c.alias }] : []));
+      }).catch(() => { if (request === revision) setFavorites([]); });
+    };
+    load();
+    return listen("clips-updated", load);
+  }, []);
   const [clearing, setClearing] = useState(false);
 
   useEffect(() => {
@@ -51,7 +65,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   // A hotkey that couldn't be registered at launch (another app owns it).
   const hkErr = view.hotkey_error ?? null;
   const dashHkErr = hkErr?.startsWith("Dashboard shortcut") ? hkErr : null;
-  const pickerHkErr = hkErr && !dashHkErr ? hkErr : null;
+  const slots = s.favorite_slots ?? [null, null, null];
+  const slotErr = hkErr?.startsWith("Favorite shortcuts") ? hkErr : null;
+  const pickerHkErr = hkErr && !dashHkErr && !slotErr ? hkErr : null;
 
   const save = async (patch: Partial<Settings>, field: string) => {
     try {
@@ -173,6 +189,31 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </Row>
         </Section>
 
+        <Section title="Copy named favorites">
+          <Row title="Global shortcuts" desc="Copy plain text without pasting. Choose a named text clip from your 50 most recent pins." error={errors.slots ?? slotErr}>
+            <Button size="sm" disabled={!slots.some(Boolean)} onClick={() => void save({ favorite_slots: [null, null, null] }, "slots")}>
+              Disable all
+            </Button>
+          </Row>
+          {slots.map((id, index) => {
+            const keys = `Ctrl+Alt+Shift+${index + 1}`;
+            return (
+              <Row key={keys} title={keys}>
+                <select aria-label={`Copy favorite with ${keys}`} className="max-w-56 rounded border bg-bg px-2 py-1 text-sm"
+                  value={id ?? ""} onChange={(e) => {
+                    const next = [...slots];
+                    next[index] = e.target.value || null;
+                    void save({ favorite_slots: next }, "slots");
+                  }}>
+                  <option value="">Off</option>
+                  {id && !favorites.some((f) => f.id === id) && <option value={id} disabled>Unavailable or older pin</option>}
+                  {favorites.map((f) => <option key={f.id} value={f.id}>{f.alias}</option>)}
+                </select>
+              </Row>
+            );
+          })}
+        </Section>
+
         <Section title="Appearance">
           <Row title="Theme" desc="Follow the system, or pick one.">
             <Segmented<ThemePref>
@@ -197,8 +238,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <Row title="Record text only" desc="Ignore image and file captures on this desktop. Existing history stays available." error={errors.textOnly}>
             <Switch label="Record text only" checked={s.text_only} onChange={(v) => void save({ text_only: v }, "textOnly")} />
           </Row>
-          <Row title="Keep text in place on reuse" desc="Copying stored text from ClipTrail leaves it in its current position." error={errors.reuse}>
-            <Switch label="Keep text in place on reuse" checked={s.fixed_reuse_order} onChange={(v) => void save({ fixed_reuse_order: v }, "reuse")} />
+          <details className="px-4 py-3 text-xs text-fg-2">
+            <summary className="cursor-pointer font-medium text-fg">Capture rules and examples</summary>
+            <CaptureRules settings={s} save={save} error={errors.captureRules} />
+          </details>
+          <Row title="Keep clips in place on reuse" desc="Reusing a saved clip leaves its position unchanged when ClipTrail recognizes the clipboard event." error={errors.reuse}>
+            <Switch label="Keep clips in place on reuse" checked={s.fixed_reuse_order} onChange={(v) => void save({ fixed_reuse_order: v }, "reuse")} />
           </Row>
           <Row title="Keep new copies on this device"
             desc="New captures stay out of sync even if you turn this off later. This cannot recall copies already shared."
@@ -653,7 +698,68 @@ function StorageMeter(){
   const [usage,setUsage]=useState<number[] | null>(null);
   const [error,setError]=useState("");
   return <Row title="Local history footprint" error={error}
-    desc={usage ? usage.map((value,i)=>["Database","Images","Thumbnails"][i]+" "+(value/1048576).toFixed(1)+" MiB").join(" · ") : "Counts shared files once. Removing one reference may free no space. Exports and synced file caches are excluded."}>
+    desc={usage ? usage.map((value,i)=>["Database","Images","Thumbnails","Pinned or filed media (included)","Trash-only media (included, reclaimable)"][i]+" "+(value/1048576).toFixed(1)+" MiB").join(" · ") : "Counts shared files once. Removing one reference may free no space. Exports and synced file caches are excluded."}>
     <Button size="sm" onClick={()=>void api.storageUsage().then(data=>{setUsage(data);setError("");},e=>setError(errorMessage(e)))}>Measure</Button>
   </Row>;
+}
+
+function CaptureRules({ settings: s, save, error }: {
+  settings: Settings;
+  save: (patch: Partial<Settings>, field: string) => Promise<boolean>;
+  error?: string | null;
+}) {
+  const [name, setName] = useState("");
+  const [source, setSource] = useState("editor.exe");
+  const [format, setFormat] = useState("image");
+  const [result, setResult] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function update(patch: Partial<Settings>) {
+    setBusy(true);
+    setResult("");
+    try {
+      if (await save(patch, "captureRules")) setName("");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function preview() {
+    setBusy(true);
+    try {
+      setResult(await api.previewCapture(source.trim(), format));
+    } catch (e) {
+      setResult(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="mt-3 space-y-3">
+    <p>Choose which clipboard formats to skip on this desktop. These rules leave existing history, manual imports and incoming sync unchanged.</p>
+    <div className="flex flex-wrap gap-4">
+      <label><input type="checkbox" disabled={busy || s.text_only} checked={s.text_only || s.ignore_images}
+        onChange={e => void update({ignore_images: e.target.checked})} /> Skip images</label>
+      <label><input type="checkbox" disabled={busy || s.text_only} checked={s.text_only || s.ignore_files}
+        onChange={e => void update({ignore_files: e.target.checked})} /> Skip files</label>
+    </div>
+    <p>Text-only applications · Use an executable name or * wildcard. Unknown sources use the desktop format rules. Excluded apps stay excluded.</p>
+    <form className="flex gap-2" onSubmit={e => { e.preventDefault(); void update({text_only_apps: [...s.text_only_apps, name.trim()]}); }}>
+      <input className="min-w-0 flex-1 border-b border-line" disabled={busy} maxLength={255}
+        aria-label="Text-only application" value={name} placeholder="editor.exe" onChange={e => setName(e.target.value)} />
+      <Button size="sm" type="submit" disabled={busy || !name.trim()}>Add</Button>
+    </form>
+    {error && <p role="alert" className="text-danger">{error}</p>}
+    {s.text_only_apps.map(app => <button key={app} disabled={busy} className="mr-2 break-all hover:text-danger"
+      aria-label={"Remove " + app} onClick={() => void update({text_only_apps: s.text_only_apps.filter(a => a !== app)})}>
+      <bdi>{app}</bdi> ×
+    </button>)}
+    <p>Test saved capture rules without reading the clipboard. Use a fictional source or leave it blank for an unknown app.</p>
+    <div className="flex flex-wrap gap-2">
+      <input disabled={busy} maxLength={255} className="min-w-0 flex-1 border-b border-line" aria-label="Example source"
+        value={source} onChange={e => {setSource(e.target.value); setResult("");}} />
+      <select disabled={busy} aria-label="Example format" value={format} onChange={e => {setFormat(e.target.value); setResult("");}}>
+        <option value="text">Text</option><option value="image">Image</option><option value="files">Files</option>
+      </select>
+      <Button size="sm" disabled={busy} onClick={() => void preview()}>Test rules</Button>
+    </div>
+    {result && <p role="status">Last test · {result} Real copies also undergo size and privacy checks.</p>}
+  </div>;
 }

@@ -15,10 +15,10 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use ulid::Ulid;
 
-use crate::model::{Collection, Millis};
+use crate::model::{ClipSummary, Collection, Millis};
 use crate::now_millis;
 use crate::pipeline::Pipeline;
-use crate::store::Store;
+use crate::store::{LOCAL_ALIAS, SUMMARY_COLS, Store, local_summary};
 
 /// Longest collection name, in characters.
 pub const MAX_COLLECTION_NAME: usize = 40;
@@ -242,6 +242,21 @@ impl Store {
             );
         }
         Ok(())
+    }
+
+    /// Read one snapshot, without fetching bodies or exposing protected previews.
+    pub fn review_filing(&self, ids: &[String]) -> Result<Vec<ClipSummary>> {
+        anyhow::ensure!((1..=20).contains(&ids.len()), "Choose up to 20 clips");
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SUMMARY_COLS}, {LOCAL_ALIAS} FROM clips c
+             WHERE c.id IN (SELECT value FROM json_each(?1))
+             AND c.masked=0 AND c.expires_at IS NULL
+             AND c.kind IN ('text','link','code','color','contact')
+             AND NOT EXISTS (SELECT 1 FROM device_only d WHERE d.content_hash=c.content_hash)"
+        ))?;
+        let rows = stmt.query_map([serde_json::to_string(ids)?], local_summary)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// File only the unassigned, unchanged entries from an explicit queue.
@@ -546,6 +561,20 @@ mod tests {
             .unwrap();
         p.store().set_pinned(&reviewed[3].0, true).unwrap();
         text(&p, "new arrival");
+        let private = text(&p, "private");
+        p.store()
+            .conn()
+            .execute(
+                "INSERT INTO device_only(content_hash) SELECT content_hash FROM clips WHERE id=?1",
+                [&private],
+            )
+            .unwrap();
+        let review = p
+            .store()
+            .review_filing(&[reviewed[0].0.clone(), private, "missing".into()])
+            .unwrap();
+        assert_eq!(review.len(), 1);
+        assert_eq!(review[0].id, reviewed[0].0);
         assert_eq!(
             p.store().file_queue(&reviewed, &work.id).unwrap(),
             vec![reviewed[0].0.clone()]

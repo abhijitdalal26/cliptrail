@@ -32,6 +32,8 @@ import { ShortcutsSheet } from "./ShortcutsSheet";
 import { useQueuePublisher } from "../lib/queueEvents";
 import { addToQueue, QUEUE_LIMIT } from "../lib/queue";
 import { QueueDialog } from "./QueueDialog";
+import { FilingDialog } from "./FilingDialog";
+import { toggleFiling, type Selection } from "../lib/filing";
 import { Sidebar } from "./Sidebar";
 import { Timeline, type TimelineHandle } from "./Timeline";
 import { UpdateNotices } from "./Updates";
@@ -77,11 +79,21 @@ export function Dashboard() {
 
   const [queue, setQueue] = useState<string[]>([]);
   const [reviewQueue, setReviewQueue] = useState(false);
+  const [filing, setFiling] = useState<Selection[] | null>(null);
+  const [review, setReview] = useState<Selection[] | null>(null);
+  const toggleFilingItem = useEvent((clip: ClipSummary) => {
+    if (!filing) return;
+    const next = toggleFiling(filing, clip);
+    if (next === filing) toast(`Select up to ${QUEUE_LIMIT} clips`);
+    else setFiling(next);
+  });
   useQueuePublisher(queue, setQueue);
   useEffect(() => {
     if (lock?.state === "locked") {
       setQueue([]);
       setReviewQueue(false);
+      setFiling(null);
+      setReview(null);
     }
   }, [lock]);
   const toggleQueue = useEvent((clip: ClipSummary) => {
@@ -573,7 +585,13 @@ export function Dashboard() {
                     Empty trash
                   </Button>
                 ))}
-              {queue.length > 0 && (
+              {filing ? <>
+                <Button size="sm" disabled={!filing.length} onClick={() => setReview(filing)}>Review · {filing.length}</Button>
+                <Button size="sm" variant="ghost" onClick={() => setFiling(null)}>Cancel selection</Button>
+              </> : !inTrash && collections.length > 0 && (
+                <Button size="sm" variant="ghost" icon={FolderInput} onClick={() => setFiling([])}>Select to file</Button>
+              )}
+              {!filing && queue.length > 0 && (
                 <Button size="sm" onClick={() => setReviewQueue(true)}>Paste queue · {queue.length}</Button>
               )}
               <Button size="sm" icon={PanelRight} className="lg:hidden" disabled={!selected}
@@ -655,8 +673,9 @@ export function Dashboard() {
               <Timeline
                 ref={timeline}
                 onActiveOption={setActiveOption}
-                queue={queue}
-                onToggleQueue={toggleQueue}
+                filing={!!filing}
+                queue={filing ? filing.map(item => item.id) : queue}
+                onToggleQueue={filing ? toggleFilingItem : toggleQueue}
                 items={visible}
                 loading={!shown || clips.loading || !!clips.error}
                 hasMore={clips.hasMore}
@@ -701,7 +720,17 @@ export function Dashboard() {
 
       <Welcome />
       {reviewQueue && queue.length > 0 && (
-        <QueueDialog ids={queue} onChange={setQueue} shortcut={pickerKey} onClose={() => setReviewQueue(false)} />
+        <QueueDialog ids={queue} onChange={setQueue} shortcut={pickerKey} onClose={() => setReviewQueue(false)}
+          onFile={() => { setReviewQueue(false); setReview(queue.map(id => ({ id }))); }} />
+      )}
+      {review && (
+        <FilingDialog selection={review} onClose={filed => {
+          setReview(null);
+          if (filing) {
+            const remaining = filing.filter(item => !filed.includes(item.id));
+            setFiling(remaining.length ? remaining : null);
+          }
+        }} />
       )}
       {modal === "settings" && <SettingsDialog onClose={() => setModal(null)} />}
       {modal === "shortcuts" && <ShortcutsSheet onClose={() => setModal(null)} />}
@@ -767,6 +796,8 @@ function SavedSearches({stats,search, onOpen}: {stats:Stats|null;search:string; 
         {stats?.top_apps.filter(([app])=>!app.includes('"') && app.trim()).slice(0,2).map(([app])=>
           <Button size="sm" key={app} onClick={()=>{setName(appName(app));onOpen('? source:"'+app+'"');}}>{appName(app)}</Button>)}
       </div>
+      <Button size="sm" onClick={() => {onOpen("? expires:scheduled"); setOpen(false);}}>Review scheduled deletions</Button>
+      <p>Combine local labels with <code>? label:work label:"field notes"</code>.</p>
       <p>Search is literal. Try <code>? notes "weekly report" ext:pdf -draft</code> for filters or <code>= ? notes</code> for exact text. Only the search box is saved locally.</p>
       <div className="flex items-center gap-2">
         <input className="min-w-0 border-b border-line" placeholder="Search name" aria-label="Search name" value={name} onChange={e => setName(e.target.value)} />

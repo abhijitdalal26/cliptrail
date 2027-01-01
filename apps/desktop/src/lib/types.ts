@@ -130,6 +130,7 @@ export type ThemePref = "system" | "light" | "dark";
 
 export interface Settings {
   picker_location: "monitor" | "cursor" | "primary";
+  favorite_slots?: (string | null)[];
   picker_shortcut: string;
   dashboard_shortcut: string | null;
   theme: ThemePref;
@@ -143,6 +144,9 @@ export interface Settings {
   /** Strip tracking parameters from copied links before they are stored. */
   clean_links: boolean;
   text_only: boolean;
+  ignore_images: boolean;
+  ignore_files: boolean;
+  text_only_apps: string[];
   keep_copy_dates:boolean;
   fixed_reuse_order: boolean;
   device_only: boolean;

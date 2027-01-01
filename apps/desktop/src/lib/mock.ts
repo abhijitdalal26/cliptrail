@@ -666,6 +666,9 @@ const mockSettings: SettingsView = {
     picker_location: "monitor",
     clean_links: false,
     text_only: false,
+    ignore_files: false,
+    ignore_images: false,
+    text_only_apps: [],
     keep_copy_dates:false,
     fixed_reuse_order: false,
     auto_update_check: null,
@@ -776,6 +779,23 @@ export async function handle(cmd: string, a: Record<string, unknown>): Promise<u
       publish("clips-updated", null);
       return n;
     }
+    case "review_filing":
+      return db.filter(c => (a.ids as string[]).includes(c.id) && !c.masked && c.expires_at == null);
+    case "file_queue": {
+      const to = a.collection as string;
+      if (!collections.some(x => x.id === to)) throw "That collection no longer exists";
+      const filed: string[] = [];
+      for (const [id, seen, count] of a.items as [string, number, number][]) {
+        const c = db.find(x => x.id === id);
+        if (c && c.last_seen_at === seen && c.copy_count === count && !c.collection_id &&
+            !c.masked && !c.pinned && c.expires_at == null && ["link", "text", "code", "contact", "color"].includes(c.kind)) {
+          c.collection_id = to;
+          filed.push(id);
+        }
+      }
+      publish("clips-updated", null);
+      return filed;
+    }
     case "set_clip_collection": {
       const to = (a.collectionId as string | null) ?? null;
       if (to && !collections.some((x) => x.id === to)) throw "That collection no longer exists";
@@ -836,6 +856,9 @@ export async function handle(cmd: string, a: Record<string, unknown>): Promise<u
       publish("clips-updated", null);
       return rows.length;
     }
+    case "save_draft":
+    case "copy_draft":
+      throw "Private drafts require the desktop app";
     case "copy_joined": {
       const texts = (a.ids as string[]).map((id) => {
         const c = db.find((x) => x.id === id);

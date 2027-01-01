@@ -67,7 +67,8 @@ export function DevicesSection() {
       <h3 className="mb-2 px-1 text-[11px] font-semibold tracking-[0.05em] text-fg-3 uppercase">Devices</h3>
       <div className="divide-y divide-[var(--border)] overflow-visible rounded-xl border border-line bg-panel">
         {view.phones?.map((phone) => (
-          <Row key={phone.pair_id} title={phone.name} desc={`${phone.online ? "Online now" : `Last seen ${ago(phone.last_seen)}`} · Computer to phone. Applies to future selections. Queued items can still arrive.`}>
+          <div key={phone.pair_id}>
+          <Row title={phone.name} desc={`${phone.online ? "Online now" : `Last seen ${ago(phone.last_seen)}`} · Computer to phone. Applies to future selections. Queued items can still arrive.`}>
             <select aria-label={"Future sends to " + phone.name} value={phone.policy} disabled={busy}
               onChange={e => void run(() => syncApi.phonePolicy(phone.pair_id, e.target.value))}>
               <option value="both">Text and links</option>
@@ -77,6 +78,30 @@ export function DevicesSection() {
             </select>
             <Button size="sm" onClick={() => void run(() => syncApi.revokePhone(phone.pair_id, phone.device_id))}>Revoke</Button>
           </Row>
+          {phone.transfers?.length > 0 && (
+            <details className="px-4 pb-3 text-xs text-fg-2">
+              <summary className="cursor-pointer">
+                Recent sends · {phone.transfers.filter(t => t.stored).length} of {phone.transfers.length} confirmed
+              </summary>
+              <p className="my-2 text-fg-3">
+                Confirmation means the phone stored the selection in history or its inbox.
+                Older phones may never confirm. This list clears on restart and shows up to 32 sends from the last day.
+              </p>
+              <ol className="max-h-36 overflow-y-auto">
+                {phone.transfers.map(t => (
+                  <li key={t.sequence} className="flex flex-wrap justify-between gap-2 py-1">
+                    <span>#{t.sequence} · {new Date(t.queued_at).toLocaleString()}</span>
+                    <span>{t.stored ? "Storage confirmed" : "Queued · storage unknown"}</span>
+                  </li>
+                ))}
+              </ol>
+              <Button size="sm" disabled={busy} onClick={() => void run(() => syncApi.clearTransfers(phone.pair_id))}>
+                Clear list
+              </Button>
+              <span className="ml-2 text-fg-3">Queued sends will still arrive.</span>
+            </details>
+          )}
+          </div>
         ))}
         <Row
           title="Encrypted sync"
