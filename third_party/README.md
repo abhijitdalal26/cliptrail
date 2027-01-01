@@ -37,27 +37,3 @@ for SQLite 3.54.1; 3.54.0 has the same API.
    upstream's bundled one, and pin it with `=`.
 4. `cargo test --workspace` (the `clipd_core::dbkey` tests cover open,
    migrate and wrong-key).
-
-## dirs-sys 0.5.0 (MIT or Apache-2.0)
-
-The upstream sources and license files come from the registry package.
-The XDG parser uses standard Option equality in place of the option-ext
-dependency. The directory and platform selection logic stays the same.
-The Linux CI job runs the parser's standalone tests.
-
-## std-hash-0.1 and std-hash-0.2 (MIT)
-
-These are ClipTrail adapters for the two foldhash interfaces used by
-hashbrown, dom_query and serde_json. Each re-exports only Rust's standard
-HashMap and randomized hash builder. They contain no upstream implementation.
-They require std, are private to this workspace and do not implement the
-full upstream API. Check both when updating the consuming crates.
-
-## Linux tray loader (MIT)
-
-The private `crates/clipd-tray-loader` workspace member implements the two
-operations needed by libappindicator-sys using dlopen2. Its Cargo patch
-targets libloading 0.7 and contains no upstream libloading code. It keeps
-the lifetime of each symbol tied to its handle. Only the Linux tray uses
-this adapter. Verify `cargo tree --target x86_64-unknown-linux-gnu -i libloading`
-when updating the desktop stack.

@@ -39,11 +39,6 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm test
           pnpm build
-      - name: Check the patched XDG directory parser
-        if: runner.os == 'Linux'
-        run: |
-          rustc --test third_party/dirs-sys/src/xdg_user_dirs.rs -o "$RUNNER_TEMP/xdg-test"
-          "$RUNNER_TEMP/xdg-test"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace

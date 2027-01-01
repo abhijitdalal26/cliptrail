@@ -2,18 +2,19 @@
 
 ## Current remediation
 
-The standard library now supplies both hash table implementations through
-private adapters. A patched dirs-sys uses Option equality for XDG lookups.
-These changes remove both upstream foldhash packages and option-ext.
-The Linux tray now resolves dynamic symbols via the existing MIT-licensed
-dlopen2 library. The lockfile selects flate2 1.1.9 with miniz_oxide and system-deps 6.0.4
-for GTK build scripts. This removes the unused zlib-rs edge and target-lexicon.
-The private clipd-css-number adapter replaces upstream dtoa-short with
-the existing Ryū formatter. It emits round-trip decimals, so the number of
-digits can differ from the previous formatter. cssparser retains control of
-integer versus decimal token type. The full metadata check now flags 28 packages. No exceptions were granted.
-Run `python -B .github/scripts/check_licenses.py --strict` for the outstanding
-list. CI also checks that a resolved entry cannot quietly return.
+The workspace uses the registry versions of dirs-sys, both foldhash lines,
+libloading and dtoa-short again. Local substitutes covered only specific
+consumer APIs. Upstream versions avoid maintaining a custom loader ABI,
+hash builders and CSS serialization behavior. Cargo.lock pins versions
+and checksums. Updates require a lockfile refresh and CI. Upstream release
+frequency varies.
+
+The encrypted SQLite build still requires a local patch. The lockfile retains
+flate2 1.1.9 and system-deps 6.0.4. The baseline again records option-ext,
+both foldhash versions, libloading and dtoa-short. All 33 findings remain
+unresolved under the project's license policy. Run
+`python -B .github/scripts/check_licenses.py --strict` for the full list.
+CI flags additions and changed declarations.
 
 ## Client dependencies
 
