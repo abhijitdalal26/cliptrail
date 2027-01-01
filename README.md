@@ -62,7 +62,7 @@ Set `CLIPTRAIL_DATA_DIR` to keep a throwaway history while experimenting. The qu
 ## Changes on this development branch
 
 - Copied files share names and positions with paired devices. The computer checks the saved file version before sending a preview or original. Recopy older or changed files to make them available. Version checks read up to 64 MiB across a selection. Files beyond that budget stay local.
-- Rich text stays local during sync. Windows marks sensitive copies to exclude history and cloud sync, and tries to clear them after a minute if the clipboard has not changed. macOS marks them concealed and transient. Other apps can ignore these hints. Linux uses plain text without a timer.
+- Rich text stays local during sync. Windows marks sensitive copies to exclude history and cloud sync, and tries to clear them after a minute if the clipboard has not changed. macOS marks them concealed and transient. Other apps can ignore these hints. Linux marks the plain text with the KDE password manager hint and uses no timer.
 - In **Privacy**, turn on **Keep new copies on this device** to exclude new captures from sync. The restriction follows repeated copies even if you later turn it off. It cannot recall copies already shared. This setting controls sync. Local apps with access to your history can still read ordinary clips.
 - **AI assistants** requires separate permission to read the live clipboard. Unknown or excluded sources are withheld. Leave this switch off to allow history tools alone.
 - Name a favorite to find it by name on this device. Select ordinary text clips for the temporary paste queue, then use **Paste next** in the picker or copy them as one block.

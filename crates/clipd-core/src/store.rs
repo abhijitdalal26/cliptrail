@@ -871,6 +871,19 @@ fn file_versions(paths: &[String]) -> Vec<(&str, Option<Vec<u8>>)> {
         .iter()
         .map(|path| {
             let digest = (|| {
+                // Clipboard paths can be remote or device namespaces on Windows.
+                // Avoid opening them automatically to compute a fingerprint.
+                #[cfg(windows)]
+                {
+                    use std::path::{Component, Prefix};
+                    let Some(Component::Prefix(prefix)) = Path::new(path).components().next()
+                    else {
+                        return None;
+                    };
+                    if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+                        return None;
+                    }
+                }
                 if !Path::new(path).is_absolute()
                     || !std::fs::symlink_metadata(path).ok()?.is_file()
                 {

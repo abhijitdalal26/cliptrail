@@ -246,6 +246,7 @@ impl Engine {
                 if item
                     .env
                     .prepare_transfer(&self.keys, &self.space.space_id)?
+                    .is_some()
                 {
                     ready.push(item);
                 }
@@ -267,13 +268,9 @@ impl Engine {
             let mut kept = Vec::new();
             let mut blocked = Vec::new();
             for mut row in rows {
-                let event = row.env.open(&self.keys, &self.space.space_id)?;
-                if self.policy_store.is_device_only(&event.hash()?)?
-                    || !row.env.prepare_transfer(&self.keys, &self.space.space_id)?
-                {
-                    blocked.push(row.env.event_id);
-                } else {
-                    kept.push(row);
+                match row.env.prepare_transfer(&self.keys, &self.space.space_id)? {
+                    Some(hash) if !self.policy_store.is_device_only(&hash)? => kept.push(row),
+                    _ => blocked.push(row.env.event_id),
                 }
             }
             if !blocked.is_empty() {

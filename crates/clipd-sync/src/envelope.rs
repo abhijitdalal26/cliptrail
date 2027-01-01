@@ -261,10 +261,11 @@ impl Envelope {
         &mut self,
         keys: &SpaceKeys,
         space_id: &str,
-    ) -> Result<bool, EnvelopeError> {
+    ) -> Result<Option<Vec<u8>>, EnvelopeError> {
         let mut event = self.open(keys, space_id)?;
+        let hash = event.hash()?;
         let Event::ClipAdded(clip) = &mut event else {
-            return Ok(true);
+            return Ok(Some(hash));
         };
         if clip.kind == Kind::Sensitive
             || clip
@@ -272,12 +273,12 @@ impl Envelope {
                 .as_deref()
                 .is_some_and(|s| clipd_core::classify_text(s).kind == Kind::Sensitive)
         {
-            return Ok(false);
+            return Ok(None);
         }
         let mut changed = clip.html.take().is_some();
         if clip.kind == Kind::File {
             if clip.files.is_empty() {
-                return Ok(false);
+                return Ok(None);
             }
             let names = clipd_core::synced::shared_file_names(&clip.files);
             let text = names.join("\n");
@@ -298,7 +299,7 @@ impl Envelope {
                 self.event_id.clone(),
             )?;
         }
-        Ok(true)
+        Ok(Some(hash))
     }
 
     fn seal_with_id(
@@ -432,7 +433,10 @@ mod tests {
         c.html = Some("alternative".into());
         let mut env = Envelope::seal(&keys, "SPACE", "DEV1", 42, &value).unwrap();
         let id = env.event_id.clone();
-        assert!(env.prepare_transfer(&keys, "SPACE").unwrap());
+        assert_eq!(
+            env.prepare_transfer(&keys, "SPACE").unwrap(),
+            Some(vec![3; 32])
+        );
         assert_eq!(id, env.event_id);
         let Event::ClipAdded(clean) = env.open(&keys, "SPACE").unwrap() else {
             unreachable!()
@@ -446,7 +450,7 @@ mod tests {
         };
         c.text = Some(format!("{} AKIAIOSFODNN7EXAMPLE", "x".repeat(21000)));
         let mut env = Envelope::seal(&keys, "SPACE", "DEV1", 42, &value).unwrap();
-        assert!(!env.prepare_transfer(&keys, "SPACE").unwrap());
+        assert!(env.prepare_transfer(&keys, "SPACE").unwrap().is_none());
     }
 
     #[test]

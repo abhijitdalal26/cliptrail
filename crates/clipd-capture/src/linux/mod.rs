@@ -115,7 +115,16 @@ pub fn read_current() -> Result<Option<RawClip>> {
 }
 
 pub fn write_clip(content: WriteContent<'_>) -> Result<()> {
-    let offers = common::offers_for(content)?;
+    publish(common::offers_for(content)?)
+}
+
+pub fn write_sensitive_text(text: &str) -> Result<()> {
+    let mut offers = crate::targets::text_offers(text, None);
+    offers.push(("x-kde-passwordManagerHint", b"secret".to_vec()));
+    publish(offers)
+}
+
+fn publish(offers: Vec<(&'static str, Vec<u8>)>) -> Result<()> {
     match backend()? {
         Backend::Wayland => wayland::write(offers),
         Backend::X11 | Backend::XWayland => x11::write(offers),

@@ -1953,7 +1953,7 @@ mod tests {
         let big = "fn f() { let x = 1; }\n".repeat(200_000); // ~4.4 MB
         let start = std::time::Instant::now();
         let _ = classify_text(&big);
-        // Generous: debug builds on CI. The point is "capped, not O(n)".
+        // Generous: debug builds on CI. Only the sensitive scan runs over the entire input.
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 }

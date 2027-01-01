@@ -19,13 +19,8 @@ extern crate libc;
 mod target_unix_not_redox {
 
 use std::env;
-use std::ffi::{CStr, OsString};
-use std::mem;
-use std::os::unix::ffi::OsStringExt;
+use std::ffi::OsString;
 use std::path::PathBuf;
-use std::ptr;
-
-use super::libc;
 
 // https://github.com/rust-lang/rust/blob/2682b88c526d493edeb2d3f2df358f44db69b73f/library/std/src/sys/unix/os.rs#L595
 pub fn home_dir() -> Option<PathBuf> {
@@ -40,6 +35,11 @@ pub fn home_dir() -> Option<PathBuf> {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "emscripten")))]
     unsafe fn fallback() -> Option<OsString> {
+        use std::ffi::CStr;
+        use std::os::unix::ffi::OsStringExt;
+        use std::{mem, ptr};
+        use super::libc;
+
         let amt = match libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) {
             n if n < 0 => 512 as usize,
             n => n as usize,

@@ -78,10 +78,35 @@ a restore destination, then reopens the restored history in another process.
   The test process peaked at approximately 33 MiB of working memory. This is a
   smoke test for one language and image size.
 
+## Follow-up validation and privacy work
+
+- Hosted CI ran clipboard tests on Windows, macOS, X11 and headless Wayland.
+  The Docker job seeded a synthetic event, restarted the relay and verified
+  replay and duplicate suppression on its persistent volume.
+- An Android 16 emulator ran a local ARM64 debug APK. An ungranted provider
+  query was denied. After a System UI timeout during initial startup, a repeat
+  share was saved and visible after force-stop and restart. The synthetic
+  marker was absent from raw database and WAL searches. This checks a single
+  fixture and does not establish general encryption correctness.
+- D01 brackets Windows and macOS reads with a generation counter. macOS
+  attribution remains a foreground estimate for the watcher. Live reads
+  cannot identify a previous owner. Linux needs separate backend checks.
+- D02 and D06 scan long text for recognized secret markers, recheck older
+  long rows and incoming transfers, and omit HTML from sync. The classifier
+  remains heuristic. It cannot recognize every secret.
+- D03 adds native sensitivity hints. Only Windows attempts timed clearing
+  under a generation guard. Other apps can ignore hints.
+- D04 and D05 send filenames and verify the bytes fetched by the phone
+  against captured versions. Old or unverifiable files need a fresh copy.
+  Local desktop media previews still follow their source files. Existing
+  peer copies and old relay ciphertext cannot be recalled.
+- D07 updates or removes rich formatting on repeat copy, with a regression
+  test for two links with identical visible text and a later plain copy.
+
 ## Remaining checks before a release
 
-- Run clipboard integration tests on disposable Windows, macOS and Linux hosts. Exercise foreground app exclusions, paste fallback, watcher failures and restart.
+- Exercise foreground app exclusions, paste fallback, watcher failures and long sleep on physical machines.
 - Use physical Android devices for provider expiry, partial imports, capture consent, pairing in both modes and revocation. Test offline recovery and interrupted enrollment with more than one peer.
-- Run the container restart job with Docker. Review draft manifests and signatures against the intended download matrix when a release is requested.
-- Resolve outstanding Rust license findings and review vendored notices, frontend and Android dependencies.
+- Review draft manifests and signatures against the intended download matrix when a release is requested.
+- Resolve outstanding Rust and frontend license findings and review final packaged assets and notices.
 - Measure image capture responsiveness and OCR retrieval on a larger labeled set, including unsupported languages, preview-only images, cancellation and deletion during recognition.

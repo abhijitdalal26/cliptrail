@@ -510,3 +510,22 @@ fn paste_into_terminal_sends_ctrl_shift_v() {
         .expect("terminal target received no Ctrl+Shift+V");
     assert_eq!(got.trim_end_matches('\0'), marker);
 }
+
+#[test]
+#[ignore = "requires an isolated Linux clipboard"]
+fn sensitive_writes_are_skipped_and_the_next_copy_is_visible() {
+    let _restore = Restore::capture();
+    let value = unique("private");
+    crate::write_sensitive_text(&value).unwrap();
+    assert!(read_current().unwrap().is_none());
+    write_clip(WriteContent::Text {
+        text: &value,
+        html: None,
+    })
+    .unwrap();
+    assert!(
+        read_current()
+            .unwrap()
+            .is_some_and(|clip| is_text(&clip, &value))
+    );
+}

@@ -135,7 +135,11 @@ pub fn write_sensitive_text(text: &str) -> Result<()> {
     {
         macos::write_sensitive_text(text)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::write_sensitive_text(text)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         write_clip(WriteContent::Text { text, html: None })
     }
