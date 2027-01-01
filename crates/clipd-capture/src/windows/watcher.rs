@@ -1,7 +1,7 @@
 //! Event-driven clipboard watcher: a message-only window registered with
 //! `AddClipboardFormatListener`, debounced with a window timer.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetTimer, SetWindowLongPtrW, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_TIMER,
 };
 
-use super::clipboard::{now_ms, read_content, source_app_now};
+use super::clipboard::read_snapshot;
 use super::{create_message_window, default_proc, run_message_loop};
 
 /// Bursts of formats from one copy are coalesced into a single read.
@@ -29,8 +29,7 @@ const TIMER_ID: usize = 1;
 
 struct State {
     on_clip: Box<dyn Fn(RawClip) + Send>,
-    /// Source app captured at the latest WM_CLIPBOARDUPDATE.
-    source_app: RefCell<Option<String>>,
+    last_sequence: Cell<Option<u32>>,
     reopens: Cell<u8>,
 }
 
@@ -86,7 +85,7 @@ fn run(
 ) {
     let state = Box::new(State {
         on_clip,
-        source_app: RefCell::new(None),
+        last_sequence: Cell::new(None),
         reopens: Cell::new(0),
     });
     let hwnd = match create_message_window() {
@@ -125,8 +124,6 @@ pub(super) unsafe extern "system" fn wnd_proc(
         match msg {
             WM_CLIPBOARDUPDATE if !state.is_null() => {
                 let state = &*state;
-                // Owner / foreground are most accurate right at the change.
-                *state.source_app.borrow_mut() = source_app_now();
                 state.reopens.set(0);
                 SetTimer(hwnd, TIMER_ID, DEBOUNCE_MS, None);
                 0
@@ -153,16 +150,15 @@ pub(super) unsafe extern "system" fn wnd_proc(
 }
 
 fn handle_update(hwnd: HWND, state: &State) {
-    // read_content closes the clipboard before returning, so the callback
-    // below never runs while we hold the clipboard lock.
-    match read_content(hwnd) {
-        Ok(Some((content, source_url))) => {
-            let clip = RawClip {
-                content,
-                source_app: state.source_app.borrow_mut().take(),
-                captured_at: now_ms(),
-                source_url,
-            };
+    // read_snapshot closes the clipboard before invoking the callback.
+    match read_snapshot(hwnd) {
+        Ok(Some((seq, clip))) => {
+            // A delayed-render update may already be queued for the generation
+            // we just obtained on retry.
+            if state.last_sequence.replace(Some(seq)) == Some(seq) {
+                return;
+            }
+            let Some(clip) = clip else { return };
             if catch_unwind(AssertUnwindSafe(|| (state.on_clip)(clip))).is_err() {
                 tracing::warn!("on_clip callback panicked; watcher continues");
             }

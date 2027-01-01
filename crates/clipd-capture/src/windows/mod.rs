@@ -8,7 +8,7 @@ mod watcher;
 #[cfg(test)]
 mod live_tests;
 
-pub use clipboard::{read_current, write_clip};
+pub use clipboard::{read_current, write_clip, write_sensitive_text};
 pub use paste::{paste_into, remember_foreground};
 pub use watcher::Watcher;
 

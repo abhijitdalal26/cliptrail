@@ -362,6 +362,13 @@ pub fn write_back(p: &Pipeline, id: &str, plain: bool) -> CmdResult<Kind> {
     // "Plain" for a file clip = paste its paths as text.
     let joined_paths = clip.summary.files.join("\n");
     guard("writing to clipboard", || {
+        if clip.summary.masked || kind == Kind::Sensitive {
+            return clipd_capture::write_sensitive_text(
+                clip.text
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("Sensitive text unavailable"))?,
+            );
+        }
         let has_files = !clip.summary.files.is_empty();
         if plain && has_files {
             p.protect_derived_text([id], &joined_paths)?;

@@ -936,6 +936,70 @@ mod tests {
     }
 
     #[test]
+    fn disclosure_scans_full_text_and_keeps_formatting_local() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        for offset in [0, 19_990, 24_000] {
+            let body = format!("{} -----BEGIN PRIVATE KEY-----", "界".repeat(offset));
+            let id = stored_id(p.ingest(text(&body)).unwrap());
+            assert!(p.store().get(&id).unwrap().unwrap().summary.masked);
+        }
+        assert!(p.store().live_sync_hashes(None).unwrap().is_empty());
+        let id = stored_id(
+            p.ingest(raw(
+                RawContent::Text {
+                    text: "safe title".into(),
+                    html: Some("<b data-value='AKIAIOSFODNN7EXAMPLE'>safe title</b>".into()),
+                },
+                None,
+            ))
+            .unwrap(),
+        );
+        let hash = p.store().content_hash(&id).unwrap().unwrap();
+        assert!(
+            p.store()
+                .get_by_hash(&hash)
+                .unwrap()
+                .unwrap()
+                .clip
+                .html
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn latest_copy_replaces_or_clears_formatting_without_losing_favorite() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        let copy = |at, html: Option<&str>| {
+            let mut input = raw(
+                RawContent::Text {
+                    text: "Same title".into(),
+                    html: html.map(str::to_owned),
+                },
+                None,
+            );
+            input.captured_at = at;
+            p.ingest(input).unwrap()
+        };
+        let id = stored_id(copy(1, Some("<a href='/old'>Same title</a>")));
+        p.store().set_pinned(&id, true).unwrap();
+        p.store().set_alias(&id, Some("saved")).unwrap();
+        let new = "<a href='/new'>Same title</a>";
+        copy(2, Some(new));
+        assert_eq!(
+            p.store().get(&id).unwrap().unwrap().html.as_deref(),
+            Some(new)
+        );
+        copy(3, None);
+        let row = p.store().get(&id).unwrap().unwrap();
+        assert!(row.html.is_none());
+        assert!(row.summary.pinned);
+        assert_eq!(row.summary.alias.as_deref(), Some("saved"));
+        assert_eq!((row.summary.copy_count, row.summary.last_seen_at), (3, 3));
+    }
+
+    #[test]
     fn classifies_and_keeps_html() {
         let dir = TempDir::new();
         let p = pipeline(&dir);

@@ -263,7 +263,7 @@ impl Store {
                     clip: Clip {
                         summary,
                         text: r.get(SUMMARY_COL_COUNT)?,
-                        html: r.get(SUMMARY_COL_COUNT + 1)?,
+                        html: None,
                         image_path: r.get(SUMMARY_COL_COUNT + 2)?,
                     },
                     content_hash: r.get(SUMMARY_COL_COUNT + 3)?,
@@ -306,7 +306,16 @@ impl Pipeline {
     /// an existing clip keeps its id and gets last_seen_at / copy_count =
     /// max of both. Never journaled, never touches the OS clipboard.
     /// Sensitive clips are refused.
-    pub fn ingest_synced(&self, c: SyncedClip) -> Result<IngestOutcome> {
+    pub fn ingest_synced(&self, mut c: SyncedClip) -> Result<IngestOutcome> {
+        if c.kind == Kind::File {
+            if c.files.is_empty() {
+                return Ok(skipped("local file path"));
+            }
+            c.files = shared_file_names(&c.files);
+            c.text = Some(c.files.join("\n"));
+        } else {
+            c.files.clear();
+        }
         if c.kind == Kind::Sensitive {
             return Ok(skipped("sensitive clips are never synced"));
         }
@@ -318,6 +327,12 @@ impl Pipeline {
             || c.html.as_ref().is_some_and(|h| h.len() > max)
         {
             return Ok(skipped("synced text too large"));
+        }
+        if c.text
+            .as_deref()
+            .is_some_and(|t| crate::classify_text(t).kind == Kind::Sensitive)
+        {
+            return Ok(skipped("sensitive clips are never synced"));
         }
         if c.device_id.is_empty() || c.device_id.len() > 64 {
             bail!("invalid device id");
@@ -420,7 +435,7 @@ impl Pipeline {
                     c.kind.as_str(),
                     c.subkind,
                     text,
-                    c.html.filter(|h| !h.trim().is_empty()),
+                    Option::<String>::None,
                     files,
                     thumb_str,
                     width,
@@ -555,6 +570,25 @@ impl Pipeline {
     fn thumbs_dir(&self) -> PathBuf {
         self.config().data_dir.join(THUMBS_DIR)
     }
+}
+
+/// Keep positions (including duplicate basenames) for indexed fetches.
+/// Accept both separator styles regardless of the receiver's OS.
+pub fn shared_file_names(paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| {
+            path.rsplit(['/', '\\'])
+                .next()
+                .filter(|s| {
+                    !matches!(*s, "" | "." | "..")
+                        && !s.contains(':')
+                        && !s.chars().any(char::is_control)
+                })
+                .unwrap_or("file")
+                .to_owned()
+        })
+        .collect()
 }
 
 fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -791,6 +825,33 @@ mod tests {
         let tombs = p.store().journal_since(head3, 10).unwrap();
         assert_eq!(tombs.len(), 1);
         assert_eq!(tombs[0].clip_id, keep);
+    }
+
+    #[test]
+    fn receiver_rechecks_legacy_text_and_ignores_rich_alternatives() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        let body = format!("{} AKIAIOSFODNN7EXAMPLE", "x".repeat(22_000));
+        assert!(matches!(
+            p.ingest_synced(remote(1, &body, 1)).unwrap(),
+            IngestOutcome::Skipped { .. }
+        ));
+        let mut ordinary = remote(2, "safe title", 2);
+        ordinary.html = Some("<b>AKIAIOSFODNN7EXAMPLE</b>".into());
+        let IngestOutcome::Stored { id, .. } = p.ingest_synced(ordinary).unwrap() else {
+            panic!()
+        };
+        assert!(p.store().get(&id).unwrap().unwrap().html.is_none());
+        assert!(
+            p.store()
+                .list(&ListQuery {
+                    search: Some("AKIA".into()),
+                    ..Default::default()
+                })
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(p.store().stats().unwrap().total, 1);
     }
 
     #[test]

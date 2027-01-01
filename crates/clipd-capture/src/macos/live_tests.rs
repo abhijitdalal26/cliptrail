@@ -193,3 +193,11 @@ fn transient_type_is_skipped() {
 /// still compile even if tests are trimmed.
 #[allow(dead_code)]
 fn _touch(_p: &NSPasteboard, _i: &NSPasteboardItem, _a: &NSArray<NSString>) {}
+
+#[test]
+#[ignore = "requires an isolated system clipboard"]
+fn private_replay_is_excluded_from_capture() {
+    let _restore = Restore::capture();
+    crate::write_sensitive_text("synthetic fixture").unwrap();
+    assert!(read_current().unwrap().is_none());
+}

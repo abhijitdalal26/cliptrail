@@ -13,6 +13,7 @@
 
 mod paste;
 mod pasteboard;
+pub use pasteboard::write_sensitive_text;
 mod watcher;
 
 #[cfg(test)]

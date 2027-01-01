@@ -209,6 +209,15 @@ pub fn export(p: &Pipeline, mut out: impl Write, password: &str) -> Result<Repor
             html: r.get(base + 1)?,
             image_path: None,
         });
+        if clip
+            .text
+            .iter()
+            .chain(&clip.html)
+            .any(|t| crate::classify_text(t).kind == Kind::Sensitive)
+        {
+            report.skipped += 1;
+            continue;
+        }
         let hash = r.get(base + 3)?;
         frames.write(
             &mut out,
@@ -319,6 +328,15 @@ fn read_archive(mut src: impl Read, password: &str, target: Option<Target<'_>>) 
                         .is_none_or(|id| folders.contains(id)),
                     "Unknown backup collection"
                 );
+                if clip
+                    .text
+                    .iter()
+                    .chain(&clip.html)
+                    .any(|t| crate::classify_text(t).kind == Kind::Sensitive)
+                {
+                    report.skipped += 1;
+                    continue;
+                }
                 if !seen.insert(hash) {
                     report.duplicates += 1;
                     continue;
@@ -363,7 +381,10 @@ fn read_archive(mut src: impl Read, password: &str, target: Option<Target<'_>>) 
                     images.is_empty() && src.read(&mut [0])? == 0,
                     "Unexpected data after backup"
                 );
-                report.skipped = skipped;
+                report.skipped = report
+                    .skipped
+                    .checked_add(skipped)
+                    .context("Invalid skipped count")?;
                 return Ok(report);
             }
         }

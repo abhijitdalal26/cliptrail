@@ -252,6 +252,63 @@ impl Envelope {
         event: &Event,
     ) -> Result<Envelope, EnvelopeError> {
         let event_id = ulid::Ulid::generate().to_string();
+        Self::seal_with_id(keys, space_id, device_id, ts, event, event_id)
+    }
+
+    /// Recheck stored events before an old outbox or hub log reaches another
+    /// peer. Preserve the idempotency key when removing legacy fields.
+    pub(crate) fn prepare_transfer(
+        &mut self,
+        keys: &SpaceKeys,
+        space_id: &str,
+    ) -> Result<bool, EnvelopeError> {
+        let mut event = self.open(keys, space_id)?;
+        let Event::ClipAdded(clip) = &mut event else {
+            return Ok(true);
+        };
+        if clip.kind == Kind::Sensitive
+            || clip
+                .text
+                .as_deref()
+                .is_some_and(|s| clipd_core::classify_text(s).kind == Kind::Sensitive)
+        {
+            return Ok(false);
+        }
+        let mut changed = clip.html.take().is_some();
+        if clip.kind == Kind::File {
+            if clip.files.is_empty() {
+                return Ok(false);
+            }
+            let names = clipd_core::synced::shared_file_names(&clip.files);
+            let text = names.join("\n");
+            changed |= clip.files != names || clip.text.as_ref() != Some(&text);
+            clip.files = names;
+            clip.text = Some(text);
+        } else if !clip.files.is_empty() {
+            clip.files.clear();
+            changed = true;
+        }
+        if changed {
+            *self = Self::seal_with_id(
+                keys,
+                space_id,
+                &self.device_id,
+                self.ts,
+                &event,
+                self.event_id.clone(),
+            )?;
+        }
+        Ok(true)
+    }
+
+    fn seal_with_id(
+        keys: &SpaceKeys,
+        space_id: &str,
+        device_id: &str,
+        ts: Millis,
+        event: &Event,
+        event_id: String,
+    ) -> Result<Envelope, EnvelopeError> {
         let plaintext = serde_json::to_vec(event).map_err(|_| EnvelopeError::Payload)?;
         if plaintext.len() > MAX_EVENT_BYTES {
             return Err(EnvelopeError::TooLarge);
@@ -360,6 +417,36 @@ mod tests {
             copy_count: 1,
             image: None,
         }))
+    }
+
+    #[test]
+    fn old_transfers_remove_private_paths_and_rich_data() {
+        let keys = SpaceKeys::new(SecretKey::generate());
+        let mut value = sample();
+        let Event::ClipAdded(c) = &mut value else {
+            unreachable!()
+        };
+        c.kind = Kind::File;
+        c.files = vec![r"C:\one\same.pdf".into(), "/two/same.pdf".into()];
+        c.text = Some(c.files.join("\n"));
+        c.html = Some("alternative".into());
+        let mut env = Envelope::seal(&keys, "SPACE", "DEV1", 42, &value).unwrap();
+        let id = env.event_id.clone();
+        assert!(env.prepare_transfer(&keys, "SPACE").unwrap());
+        assert_eq!(id, env.event_id);
+        let Event::ClipAdded(clean) = env.open(&keys, "SPACE").unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(clean.files, ["same.pdf", "same.pdf"]);
+        assert_eq!(clean.text.as_deref(), Some("same.pdf\nsame.pdf"));
+        assert!(clean.html.is_none());
+        let mut value = sample();
+        let Event::ClipAdded(c) = &mut value else {
+            unreachable!()
+        };
+        c.text = Some(format!("{} AKIAIOSFODNN7EXAMPLE", "x".repeat(21000)));
+        let mut env = Envelope::seal(&keys, "SPACE", "DEV1", 42, &value).unwrap();
+        assert!(!env.prepare_transfer(&keys, "SPACE").unwrap());
     }
 
     #[test]

@@ -5,6 +5,54 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 class ClipGuardTest {
+    @Test fun allSkippedImportsDoNotClaimAnySuccess() {
+        assertEquals("20 skipped · 2 over the 20-image limit", imageBatchMessage(0, 0, 20, 0, 2))
+        assertEquals("1 failed", imageBatchMessage(0, 0, 0, 1, 0))
+    }
+
+    @Test fun failedRecopyKeepsPreviousSuccessfulTimestampAcrossRestart() {
+        val guard = ClipGuard()
+        guard.restore(listOf("saved"), 10)
+        val recopy = ClipSnapshot(11, "saved", false)
+        assertEquals(Verdict.DUPLICATE_CONTENT, guard.reserve(recopy))
+        guard.complete(recopy, false)
+        assertEquals(10L, guard.lastSeenTimestamp)
+
+        val restarted = ClipGuard()
+        restarted.restore(emptyList(), guard.lastSeenTimestamp)
+        assertEquals(Verdict.ACCEPTED, restarted.reserve(recopy))
+        restarted.complete(recopy, true)
+        assertEquals(Verdict.DUPLICATE_SAME_CLIP, restarted.reserve(recopy))
+    }
+
+    @Test fun delayedSaveCannotUndoOwnClipboardMarker() {
+        val guard = ClipGuard()
+        val older = ClipSnapshot(11, "older", false)
+        assertEquals(Verdict.ACCEPTED, guard.reserve(older))
+        guard.noteOwnClip(12)
+        guard.complete(older, true)
+        assertEquals(12L, guard.lastSeenTimestamp)
+        assertEquals(Verdict.DUPLICATE_SAME_CLIP, guard.reserve(ClipSnapshot(12, "own", false)))
+    }
+
+    @Test fun clearingPendingWorkIgnoresLateCompletion() {
+        val guard = ClipGuard()
+        val clip = ClipSnapshot(11, "digest", false)
+        assertEquals(Verdict.ACCEPTED, guard.reserve(clip))
+        guard.clear()
+        guard.complete(clip, true)
+        assertEquals(0L, guard.lastSeenTimestamp)
+        assertEquals(Verdict.ACCEPTED, guard.reserve(clip))
+    }
+
+    @Test fun sensitiveInputCannotBeCommittedEvenWithAHash() {
+        val guard = ClipGuard()
+        val dropped = ClipSnapshot(11, "digest", true)
+        assertEquals(Verdict.SENSITIVE, guard.reserve(dropped))
+        guard.complete(dropped, true)
+        assertEquals(Verdict.ACCEPTED, guard.reserve(ClipSnapshot(12, "digest", false)))
+    }
+
     @Test fun partialImportsReportEveryOutcome() {
         assertEquals("12 saved · 3 updated · 2 skipped · 3 failed · 7 over the 20-image limit",
             imageBatchMessage(12, 3, 2, 3, 7))

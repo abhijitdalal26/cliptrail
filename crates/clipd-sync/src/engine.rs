@@ -233,7 +233,27 @@ impl Engine {
                 .block_tags(restricted.iter().map(|(_, h)| self.keys.hash_tag(h)))?;
             *cursor = *last;
         }
-        self.db.envelopes_for(device, since, limit)
+        drop(cursor);
+        let mut start = since;
+        loop {
+            let page = self.db.envelopes_for(device, start, limit)?;
+            if page.is_empty() {
+                return Ok(page);
+            }
+            let mut ready = Vec::new();
+            for mut item in page {
+                start = item.seq;
+                if item
+                    .env
+                    .prepare_transfer(&self.keys, &self.space.space_id)?
+                {
+                    ready.push(item);
+                }
+            }
+            if !ready.is_empty() {
+                return Ok(ready);
+            }
+        }
     }
 
     /// Re-check queued ciphertext, including rows from versions without
@@ -246,9 +266,11 @@ impl Engine {
             }
             let mut kept = Vec::new();
             let mut blocked = Vec::new();
-            for row in rows {
+            for mut row in rows {
                 let event = row.env.open(&self.keys, &self.space.space_id)?;
-                if self.policy_store.is_device_only(&event.hash()?)? {
+                if self.policy_store.is_device_only(&event.hash()?)?
+                    || !row.env.prepare_transfer(&self.keys, &self.space.space_id)?
+                {
                     blocked.push(row.env.event_id);
                 } else {
                     kept.push(row);
@@ -284,9 +306,23 @@ impl Engine {
     /// `ClipAdded` for a stored clip (None for masked clips).
     fn clip_event(&self, c: &ClipWithHash) -> Option<LocalEvent> {
         let s = &c.clip.summary;
-        if s.masked || s.kind == Kind::Sensitive {
+        if s.masked
+            || s.kind == Kind::Sensitive
+            || c.clip
+                .text
+                .as_deref()
+                .is_some_and(|text| clipd_core::classify_text(text).kind == Kind::Sensitive)
+        {
             return None;
         }
+        let files = if s.kind == Kind::File {
+            if s.files.is_empty() {
+                return None;
+            }
+            clipd_core::synced::shared_file_names(&s.files)
+        } else {
+            Vec::new()
+        };
         let hash = b64(&c.content_hash);
         let mut blob = None;
         let image = (s.kind == Kind::Image).then(|| {
@@ -327,18 +363,13 @@ impl Engine {
                 hash,
                 kind: s.kind,
                 subkind: s.subkind.clone(),
-                text: if s.kind == Kind::Image {
-                    None
-                } else {
-                    c.clip.text.clone()
+                text: match s.kind {
+                    Kind::Image => None,
+                    Kind::File => Some(files.join("\n")),
+                    _ => c.clip.text.clone(),
                 },
-                html: c.clip.html.clone(),
-                // An image's file is a local screenshot path; meaningless elsewhere.
-                files: if s.kind == Kind::Image {
-                    Vec::new()
-                } else {
-                    s.files.clone()
-                },
+                html: None,
+                files,
                 source_app: s.source_app.clone(),
                 origin: s.device_id.clone(),
                 created_at: s.created_at,
@@ -558,7 +589,7 @@ impl Engine {
                     kind: c.kind,
                     subkind: c.subkind.clone(),
                     text: c.text.clone(),
-                    html: c.html.clone(),
+                    html: None,
                     files: c.files.clone(),
                     source_app: c.source_app.clone(),
                     device_id: origin,
@@ -832,7 +863,21 @@ impl Engine {
         if meta.len() > MAX_FILE_FETCH_BYTES {
             return Err(FileFetchError::TooBig.into());
         }
-        let bytes = std::fs::read(&path).map_err(|_| FileFetchError::Missing)?;
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .and_then(|file| file.take(MAX_FILE_FETCH_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|_| FileFetchError::Missing)?;
+        if bytes.len() as u64 > MAX_FILE_FETCH_BYTES {
+            return Err(FileFetchError::TooBig.into());
+        }
+        if !self
+            .pipeline
+            .store()
+            .file_matches_capture(&clip.clip.summary.id, &path, &bytes)?
+        {
+            return Err(FileFetchError::Changed.into());
+        }
         let bytes = if preview {
             clipd_core::preview_png(&bytes, FILE_PREVIEW_SIDE)
                 .map_err(|_| FileFetchError::NotAnImage)?
@@ -888,6 +933,7 @@ pub enum FileFetchError {
     NoClip,
     /// The file was moved or deleted on the computer.
     Missing,
+    Changed,
     TooBig,
     /// A preview was asked for a file that isn't a readable image.
     NotAnImage,
@@ -898,6 +944,9 @@ impl std::fmt::Display for FileFetchError {
         f.write_str(match self {
             FileFetchError::NoClip => "that clip isn't on the computer",
             FileFetchError::Missing => "the file was moved or deleted on the computer",
+            FileFetchError::Changed => {
+                "file changed or has no saved version. Copy it again on the computer"
+            }
             FileFetchError::TooBig => "the file is too big to fetch (64 MB max)",
             FileFetchError::NotAnImage => "the file isn't an image",
         })

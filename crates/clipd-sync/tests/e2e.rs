@@ -830,7 +830,13 @@ async fn copied_files_are_fetched_on_demand() {
             .pop()
     };
     wait("file clip on the phone", || file_clip().is_some()).await;
-    let id = file_clip().unwrap().id;
+    let received = file_clip().unwrap();
+    assert_eq!(received.files, ["photo.png"]);
+    let id = received.id;
+    assert_eq!(
+        ap.store().get(&id).unwrap().unwrap().text.as_deref(),
+        Some("photo.png")
+    );
     wait("phone connected", || a.status().is_ok_and(|s| s.connected)).await;
 
     // The file itself, then a small preview.
@@ -845,6 +851,13 @@ async fn copied_files_are_fetched_on_demand() {
         format!("{err:#}").contains("isn't on the computer"),
         "{err:#}"
     );
+    let mut replacement = bytes.clone();
+    replacement[0] ^= 1;
+    std::fs::write(&photo, replacement).unwrap();
+    for preview in [false, true] {
+        let err = a.fetch_file(&id, 0, preview).await.unwrap_err();
+        assert!(format!("{err:#}").contains("file changed"), "{err:#}");
+    }
     std::fs::remove_file(&photo).unwrap();
     let err = a.fetch_file(&id, 0, false).await.unwrap_err();
     assert!(format!("{err:#}").contains("moved or deleted"), "{err:#}");

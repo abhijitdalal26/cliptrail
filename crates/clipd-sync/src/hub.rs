@@ -384,6 +384,10 @@ impl HubHandle {
         );
         let text = clip.text.context("clip has no text")?;
         anyhow::ensure!(
+            clipd_core::classify_text(&text).kind != clipd_core::Kind::Sensitive,
+            "Sensitive clips cannot be sent"
+        );
+        anyhow::ensure!(
             !text.is_empty() && text.len() <= crate::MAX_MANUAL_TEXT_BYTES,
             "text must be between 1 byte and 1 MiB"
         );
@@ -1169,6 +1173,7 @@ async fn get_file(
             Some(f) => {
                 let status = match f {
                     FileFetchError::NoClip | FileFetchError::Missing => StatusCode::NOT_FOUND,
+                    FileFetchError::Changed => StatusCode::CONFLICT,
                     FileFetchError::TooBig => StatusCode::PAYLOAD_TOO_LARGE,
                     FileFetchError::NotAnImage => StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 };

@@ -18,6 +18,9 @@ pub mod dropfiles;
 pub mod targets;
 pub mod urilist;
 
+#[cfg(any(windows, target_os = "macos", test))]
+mod snapshot;
+
 #[cfg(any(windows, target_os = "linux"))]
 pub mod screenshot;
 
@@ -118,6 +121,24 @@ pub enum WriteContent<'a> {
     /// which decrypts them).
     ImagePng(&'a [u8]),
     Files(&'a [String]),
+}
+
+/// Replay only plain text, marking it private where the platform supports it.
+/// Markers are advisory. Never schedule a clear without a clipboard lock
+/// and a generation counter.
+pub fn write_sensitive_text(text: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        windows::write_sensitive_text(text)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::write_sensitive_text(text)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        write_clip(WriteContent::Text { text, html: None })
+    }
 }
 
 pub fn write_clip(content: WriteContent<'_>) -> Result<()> {

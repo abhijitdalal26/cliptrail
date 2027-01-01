@@ -64,18 +64,15 @@ fn run(on_clip: Box<dyn Fn(RawClip) + Send>, stop: Arc<AtomicBool>, mut last: is
         if cc == last {
             continue;
         }
-        last = cc;
-        // Owner/foreground are most accurate right at the change.
-        let source_app = super::paste::source_app_now();
-        std::thread::sleep(Duration::from_millis(SETTLE_MS));
-        match super::pasteboard::read_content() {
-            Some(content) => {
-                let clip = RawClip {
-                    content,
-                    source_app,
-                    captured_at: super::pasteboard::now_ms(),
-                    source_url: None,
-                };
+        let Some((sequence, clip)) =
+            super::pasteboard::read_snapshot(Some(Duration::from_millis(SETTLE_MS)))
+        else {
+            // Still changing after retry. Poll again without consuming it.
+            continue;
+        };
+        last = sequence;
+        match clip {
+            Some(clip) => {
                 if catch_unwind(AssertUnwindSafe(|| on_clip(clip))).is_err() {
                     tracing::warn!("on_clip callback panicked; watcher continues");
                 }

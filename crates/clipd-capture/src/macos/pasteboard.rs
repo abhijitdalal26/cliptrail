@@ -133,13 +133,32 @@ pub(super) fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+pub(super) fn read_snapshot(
+    settle: Option<std::time::Duration>,
+) -> Option<(isize, Option<RawClip>)> {
+    let pb = NSPasteboard::generalPasteboard();
+    crate::snapshot::stable(
+        || Some(pb.changeCount()),
+        || {
+            // NSPasteboard cannot identify the owner of an arbitrary old item.
+            // The watcher alone can sample the frontmost app at change time.
+            let source_app = settle.and_then(|delay| {
+                let app = super::paste::source_app_now();
+                std::thread::sleep(delay);
+                app
+            });
+            read_content().map(|content| RawClip {
+                content,
+                source_app,
+                captured_at: now_ms(),
+                source_url: None,
+            })
+        },
+    )
+}
+
 pub fn read_current() -> Result<Option<RawClip>> {
-    Ok(read_content().map(|content| RawClip {
-        content,
-        source_app: super::paste::source_app_now(),
-        captured_at: now_ms(),
-        source_url: None,
-    }))
+    Ok(read_snapshot(None).and_then(|(_, clip)| clip))
 }
 
 /// Write one item carrying `entries` (UTI -> payload) — used by tests for
@@ -151,10 +170,14 @@ pub(super) fn write_item(entries: &[(&NSString, ItemData)]) -> bool {
     for (ty, data) in entries {
         match data {
             ItemData::Text(s) => {
-                item.setString_forType(&NSString::from_str(s), ty);
+                if !item.setString_forType(&NSString::from_str(s), ty) {
+                    return false;
+                }
             }
             ItemData::Bytes(b) => {
-                item.setData_forType(&NSData::from_vec(b.clone()), ty);
+                if !item.setData_forType(&NSData::from_vec(b.clone()), ty) {
+                    return false;
+                }
             }
         }
     }
@@ -168,6 +191,21 @@ pub(super) fn write_item(entries: &[(&NSString, ItemData)]) -> bool {
 pub(super) enum ItemData {
     Text(String),
     Bytes(Vec<u8>),
+}
+
+pub fn write_sensitive_text(text: &str) -> Result<()> {
+    autoreleasepool(|_| {
+        let concealed = NSString::from_str(EXCLUDE_TYPES[0]);
+        let transient = NSString::from_str(EXCLUDE_TYPES[1]);
+        if !write_item(&[
+            (&concealed, ItemData::Bytes(Vec::new())),
+            (&transient, ItemData::Bytes(Vec::new())),
+            (t_string(), ItemData::Text(text.to_owned())),
+        ]) {
+            bail!("NSPasteboard refused the private write");
+        }
+        Ok(())
+    })
 }
 
 fn text_offers(text: &str, html: Option<&str>) -> Vec<(&'static NSString, ItemData)> {

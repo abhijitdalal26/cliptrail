@@ -8,8 +8,8 @@ use anyhow::{Context, Result, bail};
 use clipd_core::{RawClip, RawContent};
 use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HWND};
 use windows_sys::Win32::System::DataExchange::{
-    EmptyClipboard, GetClipboardData, GetClipboardOwner, IsClipboardFormatAvailable,
-    SetClipboardData,
+    EmptyClipboard, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -23,20 +23,18 @@ use super::{
 };
 use crate::{WriteContent, cfhtml, dib, dropfiles};
 
-/// Source app of the current clipboard content: the clipboard owner's
-/// executable, or the foreground window's when the owner is unknown or is
-/// only a helper process (see [`is_helper_process`]).
-pub(super) fn source_app_now() -> Option<String> {
+/// Only the watcher can use the foreground app as a hint for a known
+/// helper. A later live read must not attribute an old copy to a new window.
+fn source_app_now(watcher: bool) -> Option<String> {
     unsafe {
-        let owner = process_name_of_window(GetClipboardOwner());
-        let front = || process_name_of_window(GetForegroundWindow());
-        match owner {
-            Some(o) if is_helper_process(&o) => {
-                front().filter(|f| !is_helper_process(f)).or(Some(o))
+        let owner = process_name_of_window(GetClipboardOwner())?;
+        if is_helper_process(&owner) {
+            if !watcher {
+                return None;
             }
-            Some(o) => Some(o),
-            None => front(),
+            return process_name_of_window(GetForegroundWindow()).filter(|f| !is_helper_process(f));
         }
+        Some(owner)
     }
 }
 
@@ -199,17 +197,15 @@ fn read_image_source() -> Option<String> {
 
 /// Read the clipboard content (priority: files, text(+html), image), plus
 /// the web page an image came from when known.
-/// `Err` only when the clipboard could not be opened. The clipboard is
-/// closed again before this returns.
-pub(super) fn read_content(owner: HWND) -> Result<Option<(RawContent, Option<String>)>> {
-    let _open = OpenClipboardGuard::open(owner)?;
+/// The caller holds the clipboard lock.
+fn read_content() -> Option<(RawContent, Option<String>)> {
     if is_excluded() {
         tracing::debug!("clipboard change excluded by producer opt-out format");
-        return Ok(None);
+        return None;
     }
     if let Some(files) = read_files() {
         tracing::debug!(format = "CF_HDROP", count = files.len(), "clipboard files");
-        return Ok(Some((RawContent::Files(files), None)));
+        return Some((RawContent::Files(files), None));
     }
     if let Some(text) = read_text() {
         let html = read_html();
@@ -219,21 +215,33 @@ pub(super) fn read_content(owner: HWND) -> Result<Option<(RawContent, Option<Str
             html_bytes = html.as_ref().map(String::len),
             "clipboard text"
         );
-        return Ok(Some((RawContent::Text { text, html }, None)));
+        return Some((RawContent::Text { text, html }, None));
     }
-    Ok(read_image().map(|img| (img, read_image_source())))
+    read_image().map(|img| (img, read_image_source()))
+}
+
+fn sequence() -> Option<u32> {
+    // The API also returns zero when the caller lacks clipboard access.
+    std::num::NonZeroU32::new(unsafe { GetClipboardSequenceNumber() }).map(|n| n.get())
+}
+
+pub(super) fn read_snapshot(owner: HWND) -> Result<Option<(u32, Option<RawClip>)>> {
+    let _open = OpenClipboardGuard::open(owner)?;
+    // Delayed rendering can advance the counter even with the clipboard open.
+    Ok(crate::snapshot::stable(sequence, || {
+        let source_app = source_app_now(!owner.is_null());
+        read_content().map(|(content, source_url)| RawClip {
+            content,
+            source_app,
+            captured_at: now_ms(),
+            source_url,
+        })
+    }))
 }
 
 /// See [`crate::read_current`].
 pub fn read_current() -> Result<Option<RawClip>> {
-    let source_app = source_app_now();
-    let content = read_content(std::ptr::null_mut())?;
-    Ok(content.map(|(content, source_url)| RawClip {
-        content,
-        source_app,
-        captured_at: now_ms(),
-        source_url,
-    }))
+    Ok(read_snapshot(std::ptr::null_mut())?.and_then(|(_, clip)| clip))
 }
 
 // ---- writing -------------------------------------------------------------
@@ -267,6 +275,44 @@ fn utf16_nul_bytes(s: &str) -> Vec<u8> {
         .chain(std::iter::once(0))
         .flat_map(u16::to_le_bytes)
         .collect()
+}
+
+pub fn write_sensitive_text(text: &str) -> Result<()> {
+    let f = formats();
+    let generation = {
+        let _open = OpenClipboardGuard::open(owner_window()?)?;
+        unsafe {
+            if EmptyClipboard() == 0 {
+                bail!("Could not clear clipboard before private write");
+            }
+            // Publish every opt-out before making the text available.
+            set_data(f.exclude_from_monitor, &[1, 0, 0, 0])?;
+            set_data(f.can_include_in_history, &[0; 4])?;
+            set_data(f.can_upload_to_cloud, &[0; 4])?;
+            set_data(CF_UNICODETEXT, &utf16_nul_bytes(text))?;
+        }
+        sequence()
+    };
+    if let Some(expected) = generation {
+        let _ = std::thread::Builder::new()
+            .name("private-clipboard".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                clear_private(expected);
+            });
+    }
+    Ok(())
+}
+
+pub(super) fn clear_private(expected: u32) {
+    let Ok(_open) = OpenClipboardGuard::open(std::ptr::null_mut()) else {
+        return;
+    };
+    if sequence() == Some(expected) && is_excluded() {
+        unsafe {
+            EmptyClipboard();
+        }
+    }
 }
 
 /// See [`crate::write_clip`].

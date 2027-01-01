@@ -327,3 +327,19 @@ fn paste_into_other_process_text_box() {
     let _ = std::fs::remove_file(&out);
     assert_eq!(got.trim(), marker);
 }
+
+#[test]
+#[ignore = "requires an isolated system clipboard"]
+fn private_replay_is_excluded_from_capture() {
+    let _restore = Restore::capture();
+    crate::write_sensitive_text("synthetic fixture").unwrap();
+    assert!(read_current().unwrap().is_none());
+    let prior = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+    write_clip(WriteContent::Text {
+        text: "synthetic fixture",
+        html: None,
+    })
+    .unwrap();
+    super::clipboard::clear_private(prior);
+    assert!(read_current().unwrap().is_some());
+}

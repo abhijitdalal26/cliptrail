@@ -59,6 +59,9 @@ const MIGRATIONS: &[&str] = &[
     SCHEMA_V8,
     SCHEMA_V9,
     SCHEMA_V10,
+    // Reclassify long text with the full disclosure scan in migrate().
+    "SELECT 1;",
+    "ALTER TABLE clip_paths ADD COLUMN captured_digest BLOB;",
 ];
 
 const SCHEMA_V10: &str = r#"
@@ -350,10 +353,24 @@ impl Store {
                  source_app, device_id, created_at, last_seen_at, masked, expires_at) \
              VALUES (?6, ?1, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
                  ?3, ?4, ?2, ?2, ?18, ?5) \
-             ON CONFLICT(content_hash) DO UPDATE SET {BUMP_SET} \
+             ON CONFLICT(content_hash) DO UPDATE SET {BUMP_SET}, \
+                 html = CASE WHEN masked OR excluded.masked THEN NULL ELSE excluded.html END, \
+                 masked = max(masked, excluded.masked), \
+                 kind = CASE WHEN excluded.masked THEN 'sensitive' ELSE kind END \
              RETURNING id"
         );
-        let id: String = self.conn().query_row(
+        let versions = if clip.kind == Kind::File {
+            file_versions(&clip.files)
+        } else {
+            Vec::new()
+        };
+        let conn = self.conn();
+        let tx = if versions.is_empty() {
+            None
+        } else {
+            Some(conn.unchecked_transaction()?)
+        };
+        let id: String = conn.query_row(
             &sql,
             params![
                 clip.content_hash,
@@ -377,8 +394,26 @@ impl Store {
             ],
             |r| r.get(0),
         )?;
+        if let Some(tx) = tx {
+            for (path, digest) in versions {
+                tx.execute("UPDATE clip_paths SET captured_digest=?1 WHERE path=?2 AND clip_pk=(SELECT pk FROM clips WHERE id=?3)",params![digest,path,id])?;
+            }
+            tx.commit()?;
+        }
         let inserted = id == clip.id;
         Ok((id, inserted))
+    }
+
+    /// Legacy and restored paths need a fresh copy before sharing.
+    pub fn file_matches_capture(&self, id: &str, path: &str, bytes: &[u8]) -> Result<bool> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(bytes);
+        Ok(self.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM clip_paths p JOIN visible_clips c ON c.pk=p.clip_pk
+             WHERE c.id=?1 AND p.path=?2 AND p.captured_digest=?3 AND c.masked=0)",
+            params![id, path, &digest[..]],
+            |r| r.get(0),
+        )?)
     }
 
     /// Id of the clip with this content hash, if any.
@@ -781,6 +816,91 @@ impl Store {
     }
 }
 
+// Read one body at a time. Only rows that could have exceeded the old
+// classifier prefix require another scan. Keep both history and Trash local.
+fn protect_legacy_text(tx: &Connection) -> Result<()> {
+    for table in ["clips", "trash"] {
+        let mut scan = tx.prepare(&format!(
+            "SELECT rowid, text, content_hash FROM {table}
+             WHERE masked=0 AND length(CAST(text AS BLOB)) > ?1 AND rowid > ?2
+             ORDER BY rowid LIMIT 1"
+        ))?;
+        let mut after = i64::MIN;
+        while let Some((row, text, hash)) = scan
+            .query_row(
+                params![crate::classify::MAX_ANALYZE_CHARS as i64, after],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+        {
+            after = row;
+            let class = crate::classify_text(&text);
+            if class.kind != Kind::Sensitive {
+                continue;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO device_only(content_hash) VALUES(?1)",
+                [&hash],
+            )?;
+            tx.execute(
+                &format!(
+                    "UPDATE {table} SET masked=1, kind='sensitive', subkind=?1, html=NULL,
+                 expires_at=CASE WHEN pinned=1 OR collection_id IS NOT NULL THEN NULL
+                 ELSE CAST(unixepoch('subsec')*1000 AS INTEGER)+3600000 END WHERE rowid=?2"
+                ),
+                params![class.subkind, row],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Budget reads across a selection. Unavailable and oversized files stay
+/// useful locally but cannot be served without a captured version.
+fn file_versions(paths: &[String]) -> Vec<(&str, Option<Vec<u8>>)> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut remaining = 64 * 1024 * 1024u64;
+    paths
+        .iter()
+        .map(|path| {
+            let digest = (|| {
+                if !Path::new(path).is_absolute()
+                    || !std::fs::symlink_metadata(path).ok()?.is_file()
+                {
+                    return None;
+                }
+                let file = std::fs::File::open(path).ok()?;
+                let length = file.metadata().ok()?.len();
+                if length > remaining {
+                    return None;
+                }
+                remaining -= length;
+                let mut hasher = Sha256::new();
+                let mut reader = file.take(length + 1);
+                let mut buf = [0u8; 16384];
+                let mut size = 0;
+                loop {
+                    let n = reader.read(&mut buf).ok()?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                    size += n as u64;
+                }
+                (size == length).then(|| hasher.finalize().to_vec())
+            })();
+            (path.as_str(), digest)
+        })
+        .collect()
+}
+
 fn migrate(conn: &Connection) -> Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let latest = MIGRATIONS.len() as i64;
@@ -791,6 +911,9 @@ fn migrate(conn: &Connection) -> Result<()> {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(sql)
             .with_context(|| format!("migrate schema to v{}", i + 1))?;
+        if i + 1 == 11 {
+            protect_legacy_text(&tx)?;
+        }
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;
         tx.commit()?;
     }
@@ -986,6 +1109,25 @@ mod tests {
             .into_iter()
             .map(|r| r.id)
             .collect()
+    }
+
+    #[test]
+    fn legacy_long_secret_is_removed_from_search_and_pending_sync() {
+        let store = Store::open_in_memory().unwrap();
+        let value = format!("{} AKIAIOSFODNN7EXAMPLE", "x".repeat(21_000));
+        store.upsert(text_clip("legacy", &value, 1)).unwrap();
+        store
+            .conn()
+            .pragma_update(None, "user_version", 10)
+            .unwrap();
+        store
+            .conn()
+            .execute_batch("ALTER TABLE clip_paths DROP COLUMN captured_digest")
+            .unwrap();
+        migrate(&store.conn()).unwrap();
+        assert!(store.get("legacy").unwrap().unwrap().summary.masked);
+        assert!(search(&store, "AKIA").is_empty());
+        assert!(store.journal_since(0, 10).unwrap().is_empty());
     }
 
     #[test]

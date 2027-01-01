@@ -1,5 +1,14 @@
 # Rust dependency review
 
+## Current remediation
+
+The standard library now supplies both hash table implementations through
+private adapters. A patched dirs-sys uses Option equality for XDG lookups.
+These changes remove both upstream foldhash packages and option-ext.
+The full metadata check now flags 32 packages. No exceptions were granted.
+Run `python -B .github/scripts/check_licenses.py --strict` for the outstanding
+list. CI also checks that a resolved entry cannot quietly return.
+
 ## Scope
 
 At commit `ca00837`, Cargo metadata listed 645 packages. The 35 package

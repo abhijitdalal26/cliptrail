@@ -3,8 +3,8 @@
 //!
 //! Checks run in order and the first match wins: sensitive → link →
 //! contact → color → file path → code → text. Everything is heuristic and
-//! local; regexes compile once. Only the first [`MAX_ANALYZE_CHARS`] chars
-//! are looked at, so huge clips stay cheap. Never panics on any input.
+//! local; regexes compile once. Sensitive markers are checked across the full text.
+//! Other classification uses a bounded prefix. Never panics on any input.
 
 use std::sync::LazyLock;
 
@@ -17,12 +17,13 @@ pub const MAX_ANALYZE_CHARS: usize = 20_000;
 
 /// Classify a piece of copied text. Pure, fast (< 1 ms typical), local.
 pub fn classify_text(text: &str) -> Classification {
+    let full = text.trim();
+    if let Some(sub) = sensitive(full) {
+        return class(Kind::Sensitive, Some(sub));
+    }
     let t = head(text, MAX_ANALYZE_CHARS).trim();
     if t.is_empty() {
         return class(Kind::Text, None);
-    }
-    if let Some(sub) = sensitive(t) {
-        return class(Kind::Sensitive, Some(sub));
     }
     if let Some(c) = link(t) {
         return c;

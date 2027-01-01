@@ -444,3 +444,24 @@ pub fn definitions() -> Value {
             }
         ])
 }
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+
+    #[test]
+    fn live_read_withholds_secret_after_classification_prefix() {
+        let raw = RawClip {
+            content: RawContent::Text {
+                text: format!("{} AKIAIOSFODNN7EXAMPLE", "x".repeat(21_000)),
+                html: Some("<span>withheld</span>".into()),
+            },
+            source_app: Some("editor".into()),
+            captured_at: 1,
+            source_url: None,
+        };
+        let answer = current_clipboard_json(Some(raw));
+        assert!(answer["text"] == MASKED_PREVIEW);
+        assert!(answer.get("html").is_none());
+    }
+}
