@@ -1,5 +1,6 @@
 """Flag new Rust license debt without silently approving existing obligations."""
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -9,17 +10,73 @@ ALLOWED = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "BSD-1-Clause", 
 
 
 def approved(expression):
-    # Reject unfamiliar syntax conservatively. A dual license permits choosing
-    # one alternative. A combined license requires both.
-    if not expression or "(" in expression or ")" in expression:
+    """Accept a choice only if all terms in that choice are permitted."""
+    if not expression:
         return False
-    return any(all(part.strip() in ALLOWED for part in choice.split(" AND "))
-               for choice in expression.replace("/", " OR ").split(" OR "))
+    # Cargo historically accepted a slash between two alternative identifiers.
+    if "/" in expression:
+        if not re.fullmatch(r"[A-Za-z0-9.-]+\s*/\s*[A-Za-z0-9.-]+", expression):
+            return False
+        expression = expression.replace("/", " OR ")
+    tokens = expression.replace("(", " ( ").replace(")", " ) ").split()
+    if len(tokens) > 128:
+        return False
+    pos = 0
+
+    def take(token):
+        nonlocal pos
+        if pos < len(tokens) and tokens[pos] == token:
+            pos += 1
+            return True
+        return False
+
+    def term():
+        nonlocal pos
+        if take("("):
+            result = choice()
+            if not take(")"):
+                raise ValueError
+            return result
+        if pos >= len(tokens) or tokens[pos] in ("AND", "OR", "WITH", ")"):
+            raise ValueError
+        name = tokens[pos]
+        pos += 1
+        if not re.fullmatch(r"[A-Za-z0-9.-]+", name):
+            raise ValueError
+        if take("WITH"):
+            if pos >= len(tokens) or tokens[pos] in ("AND", "OR", "WITH") or not re.fullmatch(r"[A-Za-z0-9.-]+", tokens[pos]):
+                raise ValueError
+            pos += 1
+            return False
+        return name in ALLOWED
+
+    def conjunction():
+        result = term()
+        while take("AND"):
+            result &= term()
+        return result
+
+    def choice():
+        result = conjunction()
+        while take("OR"):
+            result |= conjunction()
+        return result
+
+    try:
+        return choice() and pos == len(tokens)
+    except ValueError:
+        return False
 
 
 def inventory(packages):
-    return {p["name"] + "@" + p["version"]: p["license"]
-            for p in packages if not approved(p["license"])}
+    declarations = {}
+    for package in packages:
+        key = package["name"] + "@" + package["version"]
+        license_id = package.get("license")
+        if key in declarations and declarations[key] != license_id:
+            raise ValueError(f"Conflicting license declarations for {key}")
+        declarations[key] = license_id
+    return {k: v for k, v in declarations.items() if not approved(v)}
 
 
 def check(current, baseline):

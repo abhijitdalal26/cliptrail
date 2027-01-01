@@ -10,7 +10,7 @@ Thanks for your interest! ClipTrail is in early days — the fastest ways to hel
 
 - The clipboard sees passwords. Any code path that could leak clip content (telemetry, logging, sync, error reporting) is reviewed with maximum skepticism. When in doubt, don't capture it.
 - No telemetry, no analytics, no phone-home. Ever.
-- Use MIT, Apache or BSD dependencies only. Run `python .github/scripts/check_licenses.py` for the Rust dependency check. CI rejects new or changed unapproved Cargo entries. The existing entries in `license-review-required.json` are unresolved findings, not approved exceptions. Use `--strict` to list them. Check vendored notices, frontend packages and Android dependencies manually.
+- Use MIT, Apache or BSD dependencies only. Run `python .github/scripts/check_licenses.py` for the Rust dependency check. CI rejects new or changed unapproved Cargo entries. The existing entries in `license-review-required.json` are unresolved findings, not approved exceptions. Use `--strict` to list them. After installing frontend packages and building Android debug, run `python -B .github/scripts/check_clients.py frontend` and `python -B .github/scripts/check_clients.py android`. Both accept `--strict`. Review bundled assets, vendored notices and platform-specific releases separately.
 
 ## Dev setup
 

@@ -174,8 +174,10 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"
           echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
+      - run: python3 -B ../../.github/scripts/check_clients.py frontend
       - run: pnpm tauri android build --debug --apk --target aarch64
       - run: |
           cd src-tauri/gen/android
           bash gradlew :app:testUniversalDebugUnitTest -x rustBuildUniversalDebug
           grep -Eq 'tests="[1-9][0-9]*"' app/build/test-results/testUniversalDebugUnitTest/TEST-*.xml
+      - run: python3 -B ../../.github/scripts/check_clients.py android

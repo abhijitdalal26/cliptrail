@@ -39,7 +39,7 @@ The checks at the end still matter before shipping.
 | CT-32 | Avoid rewriting unchanged full-text entries on repeat capture. |
 | CT-33 | Suspend unnecessary work in hidden windows. |
 | CT-34 | Avoid repeating the full image migration on open. |
-| CT-35 | Check Rust license changes against a recorded baseline. Existing exceptions remain unresolved. |
+| CT-35 | Check Rust, Android runtime and production frontend licenses. See [dependency review](dependency-review.md) for open findings. |
 | CT-36 | Add frontend, Android JVM and isolated clipboard CI checks. |
 | CT-37 | Check draft assets before publication. No release is needed for fixture tests. |
 | CT-38 | Handle short searches and superseded queries. |
@@ -70,7 +70,7 @@ a restore destination, then reopens the restored history in another process.
 - Frontend tests, TypeScript, ESLint and the Vite production build passed.
 - Android JVM tests and the ARM64 Rust check passed separately.
 - The relay restart fixture passed against a disposable native loopback process.
-- The dependency check found 35 existing Rust entries requiring review among 645 packages.
+- The initial 35 Rust findings have been reduced to 31. Three frontend findings are tracked separately.
 - On one local debug run with a million synthetic rows, six first-page queries
   took 0.57–1.07 ms with the old index and 0.21–0.49 ms with the composite index.
   The index migration took 1.39 seconds. This benchmark isolates SQLite pagination.

@@ -52,3 +52,12 @@ hashbrown, dom_query and serde_json. Each re-exports only Rust's standard
 HashMap and randomized hash builder. They contain no upstream implementation.
 They require std, are private to this workspace and do not implement the
 full upstream API. Check both when updating the consuming crates.
+
+## Linux tray loader (MIT)
+
+The private `crates/clipd-tray-loader` workspace member implements the two
+operations needed by libappindicator-sys using dlopen2. Its Cargo patch
+targets libloading 0.7 and contains no upstream libloading code. It keeps
+the lifetime of each symbol tied to its handle. Only the Linux tray uses
+this adapter. Verify `cargo tree --target x86_64-unknown-linux-gnu -i libloading`
+when updating the desktop stack.

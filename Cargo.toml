@@ -1,12 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/clipd-core", "crates/clipd-capture", "crates/clipd-sync", "crates/clipd-relay", "crates/clipd-cli", "crates/clipd-mcp", "apps/desktop/src-tauri"]
+members = ["crates/clipd-tray-loader", "crates/clipd-core", "crates/clipd-capture", "crates/clipd-sync", "crates/clipd-relay", "crates/clipd-cli", "crates/clipd-mcp", "apps/desktop/src-tauri"]
 # Vendored, patched dependencies; not ours to lint or test.
 exclude = ["third_party"]
 
 # Bundled SQLite is built as SQLite3 Multiple Ciphers (encrypted databases).
 # See third_party/README.md.
 [patch.crates-io]
+libloading = { path = "crates/clipd-tray-loader" }
 dirs-sys = { path = "third_party/dirs-sys" }
 # Use the Rust standard library for hash tables across both API versions.
 std-hash-01 = { package = "foldhash", path = "third_party/std-hash-0.1" }

@@ -1,0 +1,17 @@
+// Query the app's resolved runtime graph, including version conflict resolution.
+allprojects {
+    afterEvaluate { project ->
+        if (project.path == ':app') {
+            project.tasks.register('reportCtModules') {
+                doLast {
+                    def runtime = project.configurations.getByName('universalDebugRuntimeClasspath')
+                    runtime.incoming.resolutionResult.allComponents.each { component ->
+                        if (component.id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier) {
+                            println "CTMODULE ${component.id}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
