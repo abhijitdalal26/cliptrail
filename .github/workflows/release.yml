@@ -276,7 +276,15 @@ jobs:
           mkdir "$name"
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$name/"
           cp LICENSE README.md "$name/"
-          if [ "${{ runner.os }}" = "Windows" ]; then 7z a "$name.zip" "$name" >/dev/null; else tar czf "$name.tar.gz" "$name" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"; fi
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            archive="$name.zip"
+            7z a "$archive" "$name" >/dev/null
+          else
+            archive="$name.tar.gz"
+            tar czf "$archive" "$name"
+          fi
+          sha256sum "$archive" > "$archive.sha256"
+          sha256sum -c "$archive.sha256"
           ls
       - name: Upload to draft release
         shell: bash
@@ -288,3 +296,18 @@ jobs:
           for i in $(seq 1 40); do gh release view "${{ github.ref_name }}" >/dev/null 2>&1 && break; sleep 45; done
           # install.sh downloads a tarball and its .sha256.
           gh release upload "${{ github.ref_name }}" $(ls clipd-*.zip clipd-*.tar.gz clipd-*.sha256 2>/dev/null) --clobber
+
+  verify-draft:
+    needs: [desktop, windows-sign, android, cli]
+    if: always() && needs.desktop.result == 'success' && needs.android.result == 'success' && needs.cli.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.windows-sign.result)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify draft artifacts and checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --dir draft
+          python .github/scripts/verify_draft.py draft "$GITHUB_REF_NAME"
