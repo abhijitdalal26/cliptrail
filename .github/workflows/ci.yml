@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feature/**"]
   pull_request:
 
 env:
@@ -28,6 +28,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
             libxdo-dev libssl-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Frontend build (needed by the Tauri crate)
         if: hashFiles('apps/desktop/package.json') != ''
         working-directory: apps/desktop
@@ -149,6 +152,7 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
+      - run: rustup target add aarch64-linux-android
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
