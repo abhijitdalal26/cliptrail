@@ -15,6 +15,30 @@ use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
 use crate::model::*;
 
+fn search_terms(input: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut term = String::new();
+    let mut quoted = false;
+    for ch in input.chars() {
+        if ch == '"' {
+            quoted = !quoted;
+        } else if ch.is_whitespace() && !quoted {
+            if !term.is_empty() {
+                words.push(std::mem::take(&mut term));
+            }
+        } else {
+            term.push(ch);
+        }
+    }
+    if !term.is_empty() {
+        words.push(term);
+    }
+    if words.is_empty() || quoted {
+        return vec![input.to_owned()];
+    }
+    words
+}
+
 /// A clip ready to persist, built by the pipeline.
 #[derive(Debug, Clone)]
 pub struct NewClip {
@@ -451,7 +475,7 @@ impl Store {
     }
 
     pub fn list(&self, q: &ListQuery) -> Result<Vec<ClipSummary>> {
-        Self::list_on(&self.conn(), q)
+        Self::list_on(&self.conn(), q, &[])
     }
 
     /// Interrupt only this query while holding the connection, and discard
@@ -469,12 +493,53 @@ impl Store {
             bail!("Search superseded");
         }
         conn.progress_handler(1000, Some(cancelled))?;
-        let result = Self::list_on(&conn, q);
+        let (mut query, mut terms) = (q.clone(), Vec::new());
+        if let Some(input) = q.search.as_deref() {
+            if let Some(literal) = input.strip_prefix("= ") {
+                query.search = Some(literal.into());
+            } else if let Some(expr) = input.strip_prefix("? ") {
+                terms = search_terms(expr);
+                query.search = terms
+                    .iter()
+                    .position(|t| !t.starts_with('-') && !t.starts_with("ext:"))
+                    .map(|i| terms.remove(i));
+            }
+        }
+        let result = Self::list_on(&conn, &query, &terms);
         conn.progress_handler(0, None::<fn() -> bool>)?;
         result
     }
 
-    fn list_on(conn: &Connection, q: &ListQuery) -> Result<Vec<ClipSummary>> {
+    /// Saved expressions live alongside encrypted history and never enter the sync journal.
+    pub fn saved_searches(
+        &self,
+        edit: Option<(&str, Option<&str>)>,
+    ) -> Result<Vec<(String, String)>> {
+        let conn = self.conn();
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS saved_searches(name TEXT PRIMARY KEY, expression TEXT NOT NULL)")?;
+        if let Some((name, value)) = edit {
+            let name = name.trim();
+            anyhow::ensure!(!name.is_empty() && name.len() <= 128, "Choose a short name");
+            if let Some(expr) = value {
+                anyhow::ensure!(
+                    !expr.trim().is_empty() && expr.len() <= 2048,
+                    "Enter a search"
+                );
+                conn.execute(
+                    "INSERT INTO saved_searches VALUES(?1,?2)",
+                    params![name, expr],
+                )?;
+            } else {
+                conn.execute("DELETE FROM saved_searches WHERE name=?1", [name])?;
+            }
+        }
+        let mut st = conn.prepare("SELECT name,expression FROM saved_searches ORDER BY name")?;
+        Ok(st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn list_on(conn: &Connection, q: &ListQuery, terms: &[String]) -> Result<Vec<ClipSummary>> {
         let search = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let select = if search.is_some() {
             "c.pk".to_owned()
@@ -484,6 +549,28 @@ impl Store {
         let mut sql = format!("SELECT {select} FROM visible_clips c WHERE 1 = 1");
         let mut args: Vec<Value> = Vec::new();
 
+        anyhow::ensure!(terms.len() <= 16, "Use at most 16 extra terms");
+        for term in terms {
+            sql.push_str(" AND c.masked=0 AND ");
+            let value = if let Some(v) = term.strip_prefix('-') {
+                sql.push_str("NOT ");
+                v
+            } else {
+                term
+            };
+            anyhow::ensure!(!value.is_empty(), "Missing search term");
+            if let Some(ext) = value.strip_prefix("ext:") {
+                anyhow::ensure!(
+                    !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()),
+                    "Invalid extension"
+                );
+                sql.push_str("EXISTS(SELECT 1 FROM clip_paths WHERE clip_pk=c.pk AND lower(substr(path,-length(?)))=?)");
+                args.extend((0..2).map(|_| Value::Text(format!(".{}", ext.to_ascii_lowercase()))));
+            } else {
+                sql.push_str("(ct_contains(?,coalesce(c.text,'')) OR ct_contains(?,coalesce(c.source_app,'')) OR EXISTS(SELECT 1 FROM clip_paths WHERE clip_pk=c.pk AND ct_contains(?,path)))");
+                args.extend((0..3).map(|_| Value::Text(value.into())));
+            }
+        }
         if let Some(kind) = q.kind {
             sql.push_str(" AND c.kind = ?");
             args.push(Value::Text(kind.as_str().to_owned()));
@@ -1122,6 +1209,36 @@ mod tests {
             .into_iter()
             .map(|r| r.id)
             .collect()
+    }
+
+    #[test]
+    fn smart_search_and_saved_expressions() {
+        let s = Store::open_in_memory().unwrap();
+        let mut row = text_clip("file", "weekly notes new", 1);
+        row.kind = Kind::File;
+        row.files = vec!["/tmp/notes.PDF".into()];
+        s.upsert(row).unwrap();
+        s.upsert(text_clip("literal", "? yesterday", 2)).unwrap();
+        let find = |term: &str| {
+            s.list_cancellable(
+                &ListQuery {
+                    search: Some(term.into()),
+                    ..Default::default()
+                },
+                || false,
+            )
+            .unwrap()
+        };
+        let expr = r#"? new "weekly notes" ext:pdf -draft"#;
+        assert_eq!(ids(&find(expr)), vec!["file"]);
+        assert!(find("? weekly -notes").is_empty());
+        assert_eq!(ids(&find("= ? yesterday")), vec!["literal"]);
+        assert_eq!(
+            s.saved_searches(Some(("notes", Some(expr)))).unwrap()[0].1,
+            expr
+        );
+        assert!(s.saved_searches(Some(("notes", None))).unwrap().is_empty());
+        assert_eq!(ids(&find(expr)), vec!["file"]);
     }
 
     #[test]

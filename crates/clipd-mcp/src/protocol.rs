@@ -18,7 +18,7 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
 /// Told to the assistant at connect: when ClipTrail helps, and the rules.
-const INSTRUCTIONS: &str = "ClipTrail is the user's clipboard history: everything they copied on this computer and on their synced phone, with the app, time and device of each copy. \
+const INSTRUCTIONS: &str = "ClipTrail exposes only one user-approved collection for a limited session. If denied, show the user the session code and wait for approval. \
 Look here whenever the user mentions something they copied, pasted or had earlier (an error message, a link, a command, an address, a snippet), or says 'that thing from yesterday': \
 use search_clips (filters for kind, app, device and dates) or recent_clips, then get_clip for the full text, and copy_to_clipboard to make it ready to paste. \
 get_current_clipboard reads what's copied right now; save_to_history keeps something you produced for the user to find later. \
@@ -429,6 +429,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("clipd-mcp-save-{}", Ulid::generate()));
         let pipeline = Pipeline::open(PipelineConfig::with_defaults(dir.clone()).unwrap()).unwrap();
         let ctx = Ctx {
+            session: tools::Session::Fixture,
             store: pipeline.store(),
             pipeline: Some(&pipeline),
             device_id: String::new(),
@@ -467,6 +468,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         seed(&store, "copied on the laptop", Kind::Text, false);
         let ctx = Ctx {
+            session: tools::Session::Fixture,
             store: &store,
             pipeline: None,
             device_id: "dev1".into(),

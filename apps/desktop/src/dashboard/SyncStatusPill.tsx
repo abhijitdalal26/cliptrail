@@ -1,5 +1,5 @@
 import { syncProgress } from "../lib/syncProgress";
-import { MonitorSmartphone } from "lucide-react";
+import { IconDevices as MonitorSmartphone } from "@tabler/icons-react";
 import { cx } from "../lib/cx";
 import { otherDevices, useSyncView } from "../lib/sync";
 

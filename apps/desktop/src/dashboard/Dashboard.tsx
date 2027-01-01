@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { format, startOfDay } from "date-fns";
-import { AlertTriangle, ArrowLeft, Flame, FolderInput, Keyboard, PanelRight, Pencil } from "lucide-react";
+import {
+  IconAlertTriangle as AlertTriangle,
+  IconArrowLeft as ArrowLeft,
+  IconFlame as Flame,
+  IconFolderSymlink as FolderInput,
+  IconKeyboard as Keyboard,
+  IconLayoutSidebarRight as PanelRight,
+  IconPencil as Pencil,
+} from "@tabler/icons-react";
 import { api, errorMessage, isTauri, listen, onClipsChanged, type LockView } from "../lib/api";
 import { appName } from "../lib/apps";
 import { dayKey, plural } from "../lib/format";
@@ -592,6 +600,7 @@ export function Dashboard() {
               />
               )}
             </div>
+            {!inTrash && isTauri && <SavedSearches search={search} onOpen={expr => { clearFilters(); setSearch(expr); }} />}
             {(app || device || debounced) && (
               <div className="anim-drop flex flex-wrap items-center gap-1.5 px-6 pb-2">
                 {debounced && <Chip active onRemove={() => setSearch("")}>“{debounced}”</Chip>}
@@ -736,4 +745,28 @@ function Stat({ label, value, icon }: { label: string; value: string; icon?: Rea
       </div>
     </div>
   );
+}
+
+function SavedSearches({search, onOpen}: {search:string; onOpen:(expression:string)=>void}) {
+  const [saved,setSaved] = useState<[string,string][]>([]);
+  const [name,setName] = useState("");
+  const [open,setOpen] = useState(false);
+  const fail = (e: unknown) => toast({ message:errorMessage(e),tone:"error" });
+  useEffect(() => {
+    if (open) void api.savedSearches().then(setSaved,fail);
+  }, [open]);
+  return <div className="px-6 pb-2 text-xs text-fg-2">
+    <button aria-expanded={open} className="hover:text-fg" onClick={() => setOpen(!open)}>{open ? "Hide searches" : "Saved searches and syntax"}</button>
+    {open && <div className="mt-2 max-h-40 space-y-2 overflow-y-auto">
+      <p>Search is literal. Try <code>? notes "weekly report" ext:pdf -draft</code> for filters or <code>= ? notes</code> for exact text. Only the search box is saved locally.</p>
+      <div className="flex items-center gap-2">
+        <input className="min-w-0 border-b border-line" placeholder="Search name" aria-label="Search name" value={name} onChange={e => setName(e.target.value)} />
+        <Button size="sm" disabled={!search.trim() || !name.trim()} onClick={() => void api.savedSearches(name,search).then(rows => {setSaved(rows); setName("");},fail)}>Save search</Button>
+      </div>
+      {saved.map(([label,expr]) => <div key={label} className="flex items-center gap-2">
+        <button className="min-w-0 flex-1 truncate text-left" title={expr} onClick={() => {onOpen(expr); setOpen(false);}}>{label} · {expr}</button>
+        <button aria-label={"Forget search " + label} onClick={() => void api.savedSearches(label).then(setSaved,fail)}>Forget</button>
+      </div>)}
+    </div>}
+  </div>;
 }

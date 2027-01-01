@@ -4,7 +4,12 @@
 // the calls so the UI can be developed in a browser.
 
 import { useSyncExternalStore } from "react";
-import { Laptop, Monitor, Smartphone, type LucideIcon } from "lucide-react";
+import {
+  IconDeviceLaptop as Laptop,
+  IconDeviceDesktop as Monitor,
+  IconDeviceMobile as Smartphone,
+  type TablerIcon,
+} from "@tabler/icons-react";
 import { isTauri, listen } from "./api";
 import { isAndroid } from "./platform";
 import type { Millis } from "./types";
@@ -138,7 +143,7 @@ export const syncApi = {
   reconnect: () => call<SyncView>("sync_reconnect"),
   cancelPhoneOffer: () => call<void>("phone_cancel_offer"),
   createPhoneOffer: () => call<OfferView>("phone_create_offer"),
-  sendPhone: (pairId: string, clipId: string) => call<void>("phone_send", { pairId, clipId }),
+  sendPhone: (pairId: string, clipId: string, original: string, revision: number, selection: string) => call<void>("phone_send", { pairId, clipId, original, revision, selection }),
   revokePhone: (pairId: string, deviceId: string) => call<void>("phone_revoke", { pairId, deviceId }),
   createOffer: () => call<OfferView>("sync_create_offer"),
   cancelOffer: () => call<void>("sync_cancel_offer"),
@@ -251,7 +256,7 @@ export function useDeviceInfo(): (id: string) => Pick<DeviceView, "name" | "plat
 /** "Sync anywhere" (relays) is built but hidden in the apps until it's ready to offer. */
 export const SHOW_RELAY = false;
 
-export function platformIcon(platform: string): LucideIcon {
+export function platformIcon(platform: string): TablerIcon {
   if (platform === "android" || platform === "ios") return Smartphone;
   if (platform === "macos") return Laptop;
   return Monitor;

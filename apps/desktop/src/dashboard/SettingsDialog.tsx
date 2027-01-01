@@ -1,5 +1,18 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ChevronDown, FolderOpen, Monitor, Moon, Plus, Power, RefreshCw, RotateCcw, ShieldCheck, Sun, Trash2, X } from "lucide-react";
+import {
+  IconChevronDown as ChevronDown,
+  IconFolderOpen as FolderOpen,
+  IconDeviceDesktop as Monitor,
+  IconMoon as Moon,
+  IconPlus as Plus,
+  IconPower as Power,
+  IconRefresh as RefreshCw,
+  IconRotate as RotateCcw,
+  IconShieldCheck as ShieldCheck,
+  IconSun as Sun,
+  IconTrash as Trash2,
+  IconX as X,
+} from "@tabler/icons-react";
 import { api, errorMessage, listen } from "../lib/api";
 import { cx } from "../lib/cx";
 import { useEvent } from "../lib/hooks";
@@ -172,6 +185,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </Section>
 
         <Section title="Privacy">
+          <Row title="Record text only" desc="Ignore image and file captures on this desktop. Existing history stays available." error={errors.textOnly}>
+            <Switch label="Record text only" checked={s.text_only} onChange={(v) => void save({ text_only: v }, "textOnly")} />
+          </Row>
+          <Row title="Keep text in place on reuse" desc="Copying stored text from ClipTrail leaves it in its current position." error={errors.reuse}>
+            <Switch label="Keep text in place on reuse" checked={s.fixed_reuse_order} onChange={(v) => void save({ fixed_reuse_order: v }, "reuse")} />
+          </Row>
           <Row title="Keep new copies on this device"
             desc="New captures stay out of sync even if you turn this off later. This cannot recall copies already shared."
             error={errors.deviceOnly}>

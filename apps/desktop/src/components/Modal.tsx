@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { useEvent } from "../lib/hooks";
-import { X } from "lucide-react";
+import { IconX as X } from "@tabler/icons-react";
 import { cx } from "../lib/cx";
 import { IconButton } from "./ui";
 

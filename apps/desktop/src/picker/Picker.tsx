@@ -1,6 +1,14 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ClipboardCheck, CornerDownLeft, Layers, LayoutDashboard, Search, SlidersHorizontal, Star } from "lucide-react";
+import {
+  IconClipboardCheck as ClipboardCheck,
+  IconCornerDownLeft as CornerDownLeft,
+  IconStack2 as Layers,
+  IconLayoutDashboard as LayoutDashboard,
+  IconSearch as Search,
+  IconAdjustmentsHorizontal as SlidersHorizontal,
+  IconStar as Star,
+} from "@tabler/icons-react";
 import { api, assetUrl, errorMessage, isTauri, listen, onClipsChanged } from "../lib/api";
 import { ACTION_META } from "../lib/actions";
 import { appName } from "../lib/apps";

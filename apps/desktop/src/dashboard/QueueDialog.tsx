@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, X } from "lucide-react";
+import { IconArrowDown as ArrowDown, IconArrowUp as ArrowUp, IconX as X } from "@tabler/icons-react";
 import { Modal } from "../components/Modal";
 import { Button, IconButton } from "../components/ui";
 import { api, errorMessage } from "../lib/api";

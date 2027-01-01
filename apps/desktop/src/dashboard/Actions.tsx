@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Ellipsis } from "lucide-react";
+import { IconDots as Ellipsis } from "@tabler/icons-react";
 import { api, errorMessage } from "../lib/api";
 import { ACTION_META, PRIMARY_ACTIONS } from "../lib/actions";
 import { cx } from "../lib/cx";

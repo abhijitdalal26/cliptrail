@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Trash2 } from "lucide-react";
+import { IconTrash as Trash2 } from "@tabler/icons-react";
 import { api, errorMessage } from "../lib/api";
 import type { ClearPreview } from "../lib/types";
 import { plural } from "../lib/format";

@@ -1,6 +1,10 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ClipboardCopy, SearchX, Trash2 } from "lucide-react";
+import {
+  IconClipboardCopy as ClipboardCopy,
+  IconSearchOff as SearchX,
+  IconTrash as Trash2,
+} from "@tabler/icons-react";
 import { dayKey, dayLabel, plural } from "../lib/format";
 import { MOD } from "../lib/hooks";
 import type { ClipSummary } from "../lib/types";

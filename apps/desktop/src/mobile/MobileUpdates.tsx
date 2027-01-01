@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { Download, RefreshCw } from "lucide-react";
+import { IconDownload as Download, IconRefresh as RefreshCw } from "@tabler/icons-react";
 import { api, errorMessage } from "../lib/api";
 import { androidApi, type ApkUpdate } from "../lib/android";
 import { Button } from "../components/ui";

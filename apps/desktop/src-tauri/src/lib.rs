@@ -21,6 +21,8 @@ mod maintenance;
 mod mobile;
 #[cfg(desktop)]
 mod ocr;
+#[cfg(desktop)]
+mod reuse;
 mod settings;
 #[cfg(desktop)]
 mod shortcuts;
@@ -204,6 +206,8 @@ pub fn run() {
             commands::clear_history,
             commands::copy_clip,
             commands::copy_joined,
+            commands::copy_draft,
+            commands::saved_searches,
             commands::paste_clip,
             commands::transform_clip,
             commands::clip_actions,
@@ -212,6 +216,8 @@ pub fn run() {
             commands::open_url,
             commands::reveal_path,
             commands::open_data_dir,
+            assistants::ai_session,
+            assistants::ai_authorize,
             commands::ai_clients,
             commands::ai_connect,
             commands::ai_disconnect,
@@ -222,6 +228,7 @@ pub fn run() {
             commands::set_autostart,
             commands::quit_app,
             commands::capture_state,
+            commands::skip_next_copy,
             commands::pause_capture,
             commands::resume_capture,
             commands::accessibility_state,
@@ -374,6 +381,22 @@ fn on_raw_clip(app: &AppHandle, raw: RawClip) {
         return;
     }
     let Ok(p) = state.pipeline() else { return };
+    let capture = state.capture_state();
+    if capture.skip_next || capture.withheld {
+        let skipped = state.skip_change();
+        let _ = app.emit("capture-changed", state.capture_state());
+        tray::refresh(app);
+        if skipped.unwrap_or(true) {
+            return;
+        }
+    }
+    let settings = state.settings();
+    if reuse::suppress(&raw.content, settings.fixed_reuse_order) {
+        return;
+    }
+    if settings.text_only && !matches!(&raw.content, clipd_core::RawContent::Text { .. }) {
+        return;
+    }
     let mut raw = raw;
     if raw.source_app.as_deref().is_some_and(is_own_exe) {
         // Our own write-back coming round. A plain write-back bumps the
@@ -386,7 +409,7 @@ fn on_raw_clip(app: &AppHandle, raw: RawClip) {
             raw.source_app = None;
         }
     }
-    if state.settings().clean_links {
+    if settings.clean_links {
         clean_copied_link(&mut raw);
     }
     #[cfg(any(windows, target_os = "linux"))]

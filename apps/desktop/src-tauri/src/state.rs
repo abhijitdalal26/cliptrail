@@ -34,6 +34,8 @@ pub enum Pause {
 #[derive(Debug, Clone, Serialize)]
 pub struct CaptureState {
     pub paused: bool,
+    pub skip_next: bool,
+    pub withheld: bool,
     /// Unix ms when capture resumes on its own; None = until resumed.
     pub until: Option<Millis>,
 }
@@ -379,25 +381,35 @@ impl Core {
     }
 
     pub fn capture_state(&self) -> CaptureState {
-        let pause = match lock(&self.settings).pause_until {
+        let s = lock(&self.settings);
+        let pause = match s.pause_until {
             Some(i64::MAX) => Pause::Indefinite,
             Some(t) if t > clipd_core::now_millis() => Pause::Until(t),
             _ => Pause::Off,
         };
-        match pause {
-            Pause::Off => CaptureState {
-                paused: false,
-                until: None,
+        CaptureState {
+            paused: pause != Pause::Off,
+            until: if let Pause::Until(t) = pause {
+                Some(t)
+            } else {
+                None
             },
-            Pause::Until(t) => CaptureState {
-                paused: true,
-                until: Some(t),
-            },
-            Pause::Indefinite => CaptureState {
-                paused: true,
-                until: None,
-            },
+            skip_next: s.skip_next,
+            withheld: s.withheld,
         }
+    }
+
+    #[cfg(desktop)]
+    pub fn skip_change(&self) -> Result<bool, String> {
+        let (before, _) = self.change_settings(
+            |s| {
+                s.withheld = s.skip_next;
+                s.skip_next = false;
+                Ok(())
+            },
+            |_, _| Ok(()),
+        )?;
+        Ok(before.skip_next)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -440,6 +452,19 @@ mod tests {
         *lock(&restarted.settings) = Settings::load(&dir).unwrap().unwrap();
         assert!(restarted.is_paused());
         restarted.set_pause(Pause::Until(1)).unwrap();
+        restarted
+            .change_settings(
+                |s| {
+                    s.skip_next = true;
+                    Ok(())
+                },
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        assert!(restarted.skip_change().unwrap());
+        assert!(restarted.capture_state().withheld);
+        assert!(!restarted.skip_change().unwrap());
+        assert!(!restarted.capture_state().withheld);
         assert!(!restarted.is_paused());
         std::fs::write(Settings::path(&dir), "{").unwrap();
         let broken = Core::new(dir.clone(), None);

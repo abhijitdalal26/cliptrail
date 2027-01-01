@@ -663,6 +663,8 @@ const mockSettings: SettingsView = {
     mcp_live_clipboard: false,
     device_only: false,
     clean_links: false,
+    text_only: false,
+    fixed_reuse_order: false,
     auto_update_check: null,
     show_tray_icon: true,
     welcome_seen: new URLSearchParams(location.search).get("welcome") !== "1",
@@ -881,6 +883,10 @@ export async function handle(cmd: string, a: Record<string, unknown>): Promise<u
       publish("settings-changed", null);
       return null;
     case "quit_app":
+      return null;
+    case "skip_next_copy":
+      mockSettings.capture.skip_next = !!a.armed;
+      publish("capture-changed", captureState());
       return null;
     case "capture_state":
       return captureState();

@@ -15,7 +15,6 @@
   "rustls-webpki@0.103.16": "ISC",
   "selectors@0.38.0": "MPL-2.0",
   "sqlite3mc-src@206.1.0+sqlite3mc-2.6.1-sqlite-3.54.0": "MIT AND CC0-1.0 AND Unlicense AND (CC0-1.0 OR Apache-2.0)",
-  "target-lexicon@0.12.16": "Apache-2.0 WITH LLVM-exception",
   "tinystr@0.8.5": "Unicode-3.0",
   "unicode-ident@1.0.27": "(MIT OR Apache-2.0) AND Unicode-3.0",
   "untrusted@0.9.0": "ISC",
@@ -28,6 +27,5 @@
   "zerofrom@0.1.8": "Unicode-3.0",
   "zerotrie@0.2.5": "Unicode-3.0",
   "zerovec-derive@0.11.7": "Unicode-3.0",
-  "zerovec@0.11.9": "Unicode-3.0",
-  "zlib-rs@0.6.8": "Zlib"
+  "zerovec@0.11.9": "Unicode-3.0"
 }

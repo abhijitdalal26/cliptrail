@@ -358,6 +358,16 @@ impl HubHandle {
 
     /// Append only the selected text to this phone's encrypted log.
     pub fn send_clip(&self, source_data_dir: &std::path::Path, clip_id: &str) -> Result<()> {
+        self.send_selection(source_data_dir, clip_id, None)
+    }
+
+    /// Confirm the exact source and revision before exporting a literal excerpt.
+    pub fn send_selection(
+        &self,
+        source_data_dir: &std::path::Path,
+        clip_id: &str,
+        selection: Option<(&str, i64, &str)>,
+    ) -> Result<()> {
         use crate::envelope::{ClipAdded, Event};
         let engine = &self.hub.engine;
         anyhow::ensure!(
@@ -382,7 +392,24 @@ impl HubHandle {
                 ),
             "choose a text clip or link"
         );
-        let text = clip.text.context("clip has no text")?;
+        let original = clip.text.context("clip has no text")?;
+        anyhow::ensure!(
+            clip.summary.expires_at.is_none_or(|t| t > now_millis())
+                && clipd_core::classify_text(&original).kind != clipd_core::Kind::Sensitive,
+            "Source unavailable"
+        );
+        let text = if let Some((expected, revision, part)) = selection {
+            anyhow::ensure!(
+                expected == original
+                    && revision == clip.summary.last_seen_at
+                    && !part.trim().is_empty()
+                    && original.contains(part),
+                "Selection changed. Reopen the clip."
+            );
+            part.to_owned()
+        } else {
+            original
+        };
         anyhow::ensure!(
             clipd_core::classify_text(&text).kind != clipd_core::Kind::Sensitive,
             "Sensitive clips cannot be sent"
@@ -400,9 +427,18 @@ impl HubHandle {
             !source.store().is_device_only(&hash)?,
             "This clip is restricted to this device"
         );
+        let hash = clipd_core::pipeline::text_hash(&text);
+        anyhow::ensure!(
+            !source.store().is_device_only(&hash)?,
+            "Selection restricted to this device"
+        );
         let event = Event::ClipAdded(Box::new(ClipAdded {
             hash: crate::crypto::b64(&hash),
-            kind: clip.summary.kind,
+            kind: if clipd_core::classify_text(&text).kind == clipd_core::Kind::Link {
+                clipd_core::Kind::Link
+            } else {
+                clipd_core::Kind::Text
+            },
             subkind: None,
             text: Some(text),
             html: None,

@@ -668,6 +668,10 @@ pub(crate) fn skipped(reason: impl Into<String>) -> IngestOutcome {
 }
 
 /// Dedup form of a text: CRLF → LF, trailing whitespace dropped.
+pub fn text_hash(text: &str) -> Vec<u8> {
+    hash_parts(b"text", &[normalize_text(text).as_bytes()])
+}
+
 fn normalize_text(text: &str) -> String {
     text.replace("\r\n", "\n").trim_end().to_owned()
 }

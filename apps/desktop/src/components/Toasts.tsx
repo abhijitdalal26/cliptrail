@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck } from "lucide-react";
+import { IconAlertCircle as CircleAlert, IconCircleCheck as CircleCheck } from "@tabler/icons-react";
 import { cx } from "../lib/cx";
 import { dismiss, useToasts } from "../lib/toast";
 

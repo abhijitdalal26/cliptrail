@@ -70,7 +70,7 @@ a restore destination, then reopens the restored history in another process.
 - Frontend tests, TypeScript, ESLint and the Vite production build passed.
 - Android JVM tests and the ARM64 Rust check passed separately.
 - The relay restart fixture passed against a disposable native loopback process.
-- The initial 35 Rust findings have been reduced to 31. Three frontend findings are tracked separately.
+- The initial 35 Rust findings have been reduced to 29. The three frontend findings have been removed.
 - On one local debug run with a million synthetic rows, six first-page queries
   took 0.57–1.07 ms with the old index and 0.21–0.49 ms with the composite index.
   The index migration took 1.39 seconds. This benchmark isolates SQLite pagination.
@@ -103,10 +103,22 @@ a restore destination, then reopens the restored history in another process.
 - D07 updates or removes rich formatting on repeat copy, with a regression
   test for two links with identical visible text and a later plain copy.
 
+## Next desktop changes and limits
+
+- D08 skips the next supported watcher event and blocks cooperating live readers until a replacement. Linux services can emit multiple events for one copy. A separate clipboard manager can still retain the copy.
+- D09 requires per-process approval of a collection. Session expiration and revocation are checked on each assistant tool call. This affects existing assistant installations.
+- D10 uses an 800 ms in-memory receipt for text reuse. An identical independent copy within this window can be mistaken for an echo. It does not cover files or images.
+- D11 selected phone sends validate source text, revision, membership of the passage, and both privacy hashes. Recipients see the literal text and its own identity.
+- D14 and D22 have a standalone offline exercise with fictional notes. Predictions are illustrative. Human comprehension and policy parity remain unverified.
+- D16 adds desktop text-only filtering after format selection. Contextual window rules and native mixed-format checks remain open.
+- D19 and D29 provide local temporary text edits, passage search and private copy for manual paste. Automatic injection and saving a new draft remain open.
+- D24 and D25 add explicit search syntax and locally stored search expressions. The surrounding date and sidebar filters are excluded from saved expressions.
+- D12–13, D15, D17–18, D20–21, D23, D26–28 and D30–38 still require implementation or validation.
+
 ## Remaining checks before a release
 
 - Exercise foreground app exclusions, paste fallback, watcher failures and long sleep on physical machines.
 - Use physical Android devices for provider expiry, partial imports, capture consent, pairing in both modes and revocation. Test offline recovery and interrupted enrollment with more than one peer.
 - Review draft manifests and signatures against the intended download matrix when a release is requested.
-- Resolve outstanding Rust and frontend license findings and review final packaged assets and notices.
+- Resolve outstanding Rust license findings and review final packaged assets and notices.
 - Measure image capture responsiveness and OCR retrieval on a larger labeled set, including unsupported languages, preview-only images, cancellation and deletion during recognition.

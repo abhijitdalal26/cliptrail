@@ -1,17 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ChevronDown,
-  Clock,
-  Keyboard,
-  LayoutDashboard,
-  Pause,
-  Pencil,
-  Play,
-  Plus,
-  Settings,
-  Star,
-  Trash2,
-} from "lucide-react";
+  IconChevronDown as ChevronDown,
+  IconClock as Clock,
+  IconKeyboard as Keyboard,
+  IconLayoutDashboard as LayoutDashboard,
+  IconPlayerPause as Pause,
+  IconPencil as Pencil,
+  IconPlayerPlay as Play,
+  IconPlus as Plus,
+  IconSettings as Settings,
+  IconStar as Star,
+  IconTrash as Trash2,
+} from "@tabler/icons-react";
 import { appName } from "../lib/apps";
 import { api } from "../lib/api";
 import { useWindowVisible } from "../lib/windowVisibility";
@@ -46,6 +46,7 @@ interface Props {
 }
 
 export function Sidebar(p: Props) {
+  const [skipError, setSkipError] = useState(false);
   const [allApps, setAllApps] = useState(false);
   const byKind = new Map(p.stats?.by_kind ?? []);
   const appCounts = new Map(p.stats?.top_apps ?? []);
@@ -235,6 +236,14 @@ export function Sidebar(p: Props) {
       </div>
 
       <div className="px-2.5 pt-1">
+        <button type="button" className="w-full rounded-md px-2 py-1 text-left text-xs hover:bg-surface-2"
+          aria-pressed={!!p.capture.skip_next}
+          title="Skip the next supported desktop capture. Live assistant access stays blocked until another copy."
+          onClick={() => void api.skipNext(!p.capture.skip_next).then(() => setSkipError(false), () => setSkipError(true))}>
+          {p.capture.skip_next ? "Skipping next copy · Cancel" : "Skip next copy"}
+        </button>
+        {skipError && <p role="alert" className="text-xs">Couldn’t change skip setting</p>}
+        {p.capture.withheld && <p className="px-2 text-xs text-fg-3">Live reads blocked until next capture</p>}
         <SyncStatusPill onOpen={p.onSettings} />
       </div>
       <div className="flex items-center gap-1 px-2.5 pt-1 pb-3">

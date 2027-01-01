@@ -189,14 +189,25 @@ pub async fn phone_cancel_offer(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn phone_send(app: AppHandle, pair_id: String, clip_id: String) -> CmdResult<()> {
+pub fn phone_send(
+    app: AppHandle,
+    pair_id: String,
+    clip_id: String,
+    original: String,
+    revision: i64,
+    selection: String,
+) -> CmdResult<()> {
     let sync = app.state::<SyncState>();
     let hubs = lock(&sync.manual);
     let hub = hubs
         .get(&pair_id)
         .ok_or("Pair your phone in Settings › Devices first")?;
-    hub.send_clip(&app.state::<AppState>().data_dir, &clip_id)
-        .map_err(|e| format!("{e:#}"))
+    hub.send_selection(
+        &app.state::<AppState>().data_dir,
+        &clip_id,
+        Some((&original, revision, &selection)),
+    )
+    .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]

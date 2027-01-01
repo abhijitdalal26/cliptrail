@@ -1,19 +1,19 @@
 import { syncProgress } from "../lib/syncProgress";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
-  ArrowLeft,
-  Bell,
-  ChevronRight,
-  ClipboardPlus,
-  Layers,
-  Plus,
-  RefreshCw,
-  Search,
-  Settings,
-  Star,
-  X,
-} from "lucide-react";
+  IconAlertTriangle as AlertTriangle,
+  IconArrowLeft as ArrowLeft,
+  IconBell as Bell,
+  IconChevronRight as ChevronRight,
+  IconClipboardPlus as ClipboardPlus,
+  IconStack2 as Layers,
+  IconPlus as Plus,
+  IconRefresh as RefreshCw,
+  IconSearch as Search,
+  IconSettings as Settings,
+  IconStar as Star,
+  IconX as X,
+} from "@tabler/icons-react";
 import { api, errorMessage, isTauri, onClipsChanged } from "../lib/api";
 import { androidApi, type AndroidStatus } from "../lib/android";
 import { cx } from "../lib/cx";

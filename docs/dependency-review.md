@@ -6,16 +6,17 @@ The standard library now supplies both hash table implementations through
 private adapters. A patched dirs-sys uses Option equality for XDG lookups.
 These changes remove both upstream foldhash packages and option-ext.
 The Linux tray now resolves dynamic symbols via the existing MIT-licensed
-dlopen2 library. The full metadata check now flags 31 packages. No exceptions were granted.
+dlopen2 library. The lockfile selects flate2 1.1.9 with miniz_oxide and system-deps 6.0.4
+for GTK build scripts. This removes the unused zlib-rs edge and target-lexicon.
+The full metadata check now flags 29 packages. No exceptions were granted.
 Run `python -B .github/scripts/check_licenses.py --strict` for the outstanding
 list. CI also checks that a resolved entry cannot quietly return.
 
 ## Client dependencies
 
-The production pnpm inventory contains 13 package versions. Inter and
-JetBrains Mono from Fontsource 5.3.0 declare OFL-1.1. Lucide React 1.60.0
-declares ISC. They are separate from the Rust count. Their removal would
-require font fallback and icon replacements with visual regression checks.
+The desktop client now uses system fonts and MIT Tabler icons in place of the
+two bundled OFL fonts and ISC Lucide. All ten locally resolved production npm
+package versions pass the strict inventory. Counts can differ with pnpm layout.
 The debug Android runtime resolves 83 Maven modules with Apache 2.0
 declarations, including two inherited from parent POMs. These figures cover
 declarations only. They exclude test frameworks, the build toolchain,

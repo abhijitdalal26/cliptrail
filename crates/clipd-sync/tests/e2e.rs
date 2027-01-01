@@ -1155,7 +1155,25 @@ async fn manual_phone_receives_only_explicit_sends() {
     let id = text(&desktop, "https://example.org/selected");
     let later = text(&mobile, "phone clipboard after pairing");
     assert!(!later.is_empty());
+    let body = "before this selection after";
+    let note = text(&desktop, body);
+    let revision = desktop
+        .store()
+        .get(&note)
+        .unwrap()
+        .unwrap()
+        .summary
+        .last_seen_at;
+    for bad in [
+        ("other", revision, "this selection"),
+        (body, revision - 1, "this selection"),
+        (body, revision, "not in note"),
+    ] {
+        assert!(hub.send_selection(&root.0, &note, Some(bad)).is_err());
+    }
     hub.send_clip(&root.0, &id).unwrap();
+    hub.send_selection(&root.0, &note, Some((body, revision, "this selection")))
+        .unwrap();
     assert_eq!(other_hub.status().unwrap().head_seq, 0);
     assert!(hub.send_clip(&root.0, &image(&desktop, 8)).is_err());
     let pair_id = hub.space_id().to_owned();
@@ -1179,7 +1197,12 @@ async fn manual_phone_receives_only_explicit_sends() {
     .await;
     assert!(find(&mobile, "desktop private history").is_none());
     assert!(find(&desktop, "phone private history").is_none());
-    assert_eq!(restarted.status().unwrap().head_seq, 1);
+    wait("only excerpt delivered", || {
+        find(&mobile, "this selection").is_some()
+    })
+    .await;
+    assert!(find(&mobile, body).is_none());
+    assert_eq!(restarted.status().unwrap().head_seq, 2);
     assert!(restarted.revoke(peer.device_id()).unwrap());
     assert!(restarted.send_clip(&root.0, &id).is_err());
     receiver.shutdown().await;

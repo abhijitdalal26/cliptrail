@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Download, ShieldCheck } from "lucide-react";
+import { IconDownload as Download, IconShieldCheck as ShieldCheck } from "@tabler/icons-react";
 import { api, listen } from "../lib/api";
 import { cx } from "../lib/cx";
 import { installUpdate, releaseNotesUrl, useUpdates } from "../lib/updates";

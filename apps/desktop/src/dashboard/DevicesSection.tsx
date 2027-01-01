@@ -1,7 +1,15 @@
 import { syncProgress } from "../lib/syncProgress";
 import { useEffect, useState, type ReactNode } from "react";
 import { formatDistanceToNowStrict } from "date-fns";
-import { CircleCheck, Copy, QrCode, RefreshCw, ShieldCheck, TriangleAlert, Wifi } from "lucide-react";
+import {
+  IconCircleCheck as CircleCheck,
+  IconCopy as Copy,
+  IconQrcode as QrCode,
+  IconRefresh as RefreshCw,
+  IconShieldCheck as ShieldCheck,
+  IconAlertTriangle as TriangleAlert,
+  IconWifi as Wifi,
+} from "@tabler/icons-react";
 import { errorMessage, listen } from "../lib/api";
 import { cx } from "../lib/cx";
 import {

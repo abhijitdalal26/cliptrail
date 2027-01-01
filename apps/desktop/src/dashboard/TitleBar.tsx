@@ -1,5 +1,15 @@
 import { forwardRef, useEffect, useState } from "react";
-import { Menu, Minus, Monitor, Moon, Search, Square, Copy as Restore, Sun, X } from "lucide-react";
+import {
+  IconMenu as Menu,
+  IconMinus as Minus,
+  IconDeviceDesktop as Monitor,
+  IconMoon as Moon,
+  IconSearch as Search,
+  IconSquare as Square,
+  IconCopy as Restore,
+  IconSun as Sun,
+  IconX as X,
+} from "@tabler/icons-react";
 import { isTauri } from "../lib/api";
 import { cx } from "../lib/cx";
 import { setThemePref, useTheme } from "../lib/theme";

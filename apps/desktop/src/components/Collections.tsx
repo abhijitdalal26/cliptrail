@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Folder, FolderInput, FolderMinus, FolderPlus, Trash2 } from "lucide-react";
+import {
+  IconCheck as Check,
+  IconFolder as Folder,
+  IconFolderSymlink as FolderInput,
+  IconFolderMinus as FolderMinus,
+  IconFolderPlus as FolderPlus,
+  IconTrash as Trash2,
+} from "@tabler/icons-react";
 import { api, errorMessage } from "../lib/api";
 import {
   COLLECTION_COLORS,

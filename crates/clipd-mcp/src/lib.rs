@@ -12,6 +12,7 @@ use std::path::Path;
 use anyhow::Result;
 use clipd_core::{Pipeline, PipelineConfig};
 
+pub mod grants;
 mod protocol;
 mod tools;
 
@@ -37,7 +38,12 @@ pub fn serve(data_dir: &Path) -> Result<()> {
     let mut config = PipelineConfig::with_defaults(data_dir.to_path_buf())?;
     config.device_id = device_id.clone();
     let pipeline = Pipeline::open(config)?;
+    pipeline.store().restrict_assistant_connection()?;
     let ctx = tools::Ctx {
+        session: tools::Session::Paired {
+            code: grants::session_code(),
+            keystore: ks.as_ref(),
+        },
         store: pipeline.store(),
         pipeline: Some(&pipeline),
         device_id,

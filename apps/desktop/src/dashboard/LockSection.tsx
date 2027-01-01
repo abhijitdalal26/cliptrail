@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { LockKeyhole } from "lucide-react";
+import { IconLock as LockKeyhole } from "@tabler/icons-react";
 import { api, errorMessage, listen, type LockView } from "../lib/api";
 import { Button } from "../components/ui";
 import { Row, Section } from "./SettingsDialog";

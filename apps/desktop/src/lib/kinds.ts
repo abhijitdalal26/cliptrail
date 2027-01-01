@@ -1,20 +1,20 @@
 import {
-  Code2,
-  FileText,
-  Folder,
-  Image as ImageIcon,
-  Link2,
-  Palette,
-  ShieldAlert,
-  UserRound,
-  type LucideIcon,
-} from "lucide-react";
+  IconCode as Code2,
+  IconFileText as FileText,
+  IconFolder as Folder,
+  IconPhoto as ImageIcon,
+  IconLink as Link2,
+  IconPalette as Palette,
+  IconShieldExclamation as ShieldAlert,
+  IconUser as UserRound,
+  type TablerIcon,
+} from "@tabler/icons-react";
 import type { Kind } from "./types";
 
 export interface KindMeta {
   label: string;
   plural: string;
-  icon: LucideIcon;
+  icon: TablerIcon;
 }
 
 export const KIND_META: Record<Kind, KindMeta> = {

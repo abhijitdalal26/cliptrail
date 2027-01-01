@@ -1,5 +1,12 @@
 import { memo, useRef, useState } from "react";
-import { Check, ChevronRight, Copy, ListPlus, ListChecks, Star } from "lucide-react";
+import {
+  IconCheck as Check,
+  IconChevronRight as ChevronRight,
+  IconCopy as Copy,
+  IconPlaylistAdd as ListPlus,
+  IconChecklist as ListChecks,
+  IconStar as Star,
+} from "@tabler/icons-react";
 import { assetUrl } from "../lib/api";
 import { cx } from "../lib/cx";
 import { parseColor, splitPath, untilLabel } from "../lib/format";

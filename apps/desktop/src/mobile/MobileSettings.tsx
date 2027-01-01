@@ -2,21 +2,21 @@ import { syncProgress } from "../lib/syncProgress";
 import { useEffect, useRef, useState } from "react";
 import { formatDistanceToNowStrict } from "date-fns";
 import {
-  ArrowLeft,
-  BatteryCharging,
-  Bell,
-  CircleCheck,
-  ClipboardPaste,
-  Link2,
-  Monitor,
-  Moon,
-  QrCode,
-  RefreshCw,
-  ShieldCheck,
-  Sun,
-  Trash2,
-  Unplug,
-} from "lucide-react";
+  IconArrowLeft as ArrowLeft,
+  IconBatteryCharging as BatteryCharging,
+  IconBell as Bell,
+  IconCircleCheck as CircleCheck,
+  IconClipboardText as ClipboardPaste,
+  IconLink as Link2,
+  IconDeviceDesktop as Monitor,
+  IconMoon as Moon,
+  IconQrcode as QrCode,
+  IconRefresh as RefreshCw,
+  IconShieldCheck as ShieldCheck,
+  IconSun as Sun,
+  IconTrash as Trash2,
+  IconPlugConnectedX as Unplug,
+} from "@tabler/icons-react";
 import { api, errorMessage, listen } from "../lib/api";
 import { androidApi, type AndroidStatus, type SettingsScreen } from "../lib/android";
 import { cx } from "../lib/cx";

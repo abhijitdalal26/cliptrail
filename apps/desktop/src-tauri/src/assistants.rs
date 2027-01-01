@@ -18,6 +18,41 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use clipd_mcp::grants::{Grant, Lease};
+
+static ACCESS: std::sync::Mutex<Option<Lease>> = std::sync::Mutex::new(None);
+
+pub fn end_session() {
+    *crate::state::lock(&ACCESS) = None;
+}
+
+#[tauri::command]
+pub fn ai_session() -> Option<Grant> {
+    let mut active = crate::state::lock(&ACCESS);
+    if active
+        .as_ref()
+        .is_some_and(|lease| lease.grant.expires <= clipd_core::now_millis())
+    {
+        *active = None;
+    }
+    active.as_ref().map(|lease| lease.grant.clone())
+}
+
+#[tauri::command]
+pub fn ai_authorize(app: tauri::AppHandle, grant: Option<Grant>) -> Result<Option<Grant>, String> {
+    let mut active = crate::state::lock(&ACCESS);
+    *active = None;
+    let p = crate::commands::pipeline(&app)?;
+    if let Some(grant) = grant {
+        *active = Some(Lease::issue(&p, grant).map_err(|e| e.to_string())?);
+    } else {
+        p.store()
+            .set_assistant_grant(None)
+            .map_err(|_| "Could not clear session record".to_string())?;
+    }
+    Ok(active.as_ref().map(|lease| lease.grant.clone()))
+}
+
 /// Name of our entry in every assistant's server list.
 pub const SERVER_NAME: &str = "cliptrail";
 
@@ -361,6 +396,7 @@ pub fn connect(id: &str) -> Result<()> {
 }
 
 pub fn disconnect(id: &str) -> Result<()> {
+    end_session();
     let c = client(id)?;
     let path = (c.config)().context("couldn't find this app's settings folder")?;
     if c.id == "claude-code" && claude_cli(&["mcp", "remove", "--scope", "user", SERVER_NAME])? {
@@ -389,6 +425,7 @@ pub fn connect_all() -> Result<()> {
 
 /// The Settings switch turned off: disconnect every connected assistant.
 pub fn disconnect_all() -> Result<()> {
+    end_session();
     let failed: Vec<String> = clients()
         .into_iter()
         .filter(|c| c.connected)

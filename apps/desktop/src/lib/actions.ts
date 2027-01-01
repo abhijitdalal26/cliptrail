@@ -1,30 +1,30 @@
 // Display metadata for type-aware actions (see crates/clipd-core/src/transform.rs).
 
 import {
-  Braces,
-  CaseLower,
-  CaseSensitive,
-  CaseUpper,
-  FileCode2,
-  IndentDecrease,
-  Link2,
-  Mail,
-  Minimize2,
-  Percent,
-  Phone,
-  Pipette,
-  Scissors,
-  Sparkles,
-  WrapText,
-  ClipboardType,
-  type LucideIcon,
-} from "lucide-react";
+  IconBraces as Braces,
+  IconLetterCaseLower as CaseLower,
+  IconLetterCase as CaseSensitive,
+  IconLetterCaseUpper as CaseUpper,
+  IconFileCode as FileCode2,
+  IconIndentDecrease as IndentDecrease,
+  IconLink as Link2,
+  IconMail as Mail,
+  IconArrowsMinimize as Minimize2,
+  IconPercentage as Percent,
+  IconPhone as Phone,
+  IconColorPicker as Pipette,
+  IconScissors as Scissors,
+  IconSparkles as Sparkles,
+  IconTextWrap as WrapText,
+  IconClipboardTypography as ClipboardType,
+  type TablerIcon,
+} from "@tabler/icons-react";
 import type { Transform } from "./types";
 
 export interface ActionMeta {
   /** Button label. */
   label: string;
-  icon: LucideIcon;
+  icon: TablerIcon;
   /** Toast after copying the result. */
   done: string;
 }

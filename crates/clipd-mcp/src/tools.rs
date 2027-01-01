@@ -9,9 +9,19 @@ use clipd_core::{
 };
 use serde_json::{Value, json};
 
+pub enum Session<'a> {
+    Paired {
+        code: String,
+        keystore: &'a dyn clipd_sync::KeyStore,
+    },
+    #[cfg(test)]
+    Fixture,
+}
+
 /// What a tool call can use. `pipeline` (for `save_to_history`) and the device
 /// info are there when serving for real; tests use a bare store.
 pub struct Ctx<'a> {
+    pub session: Session<'a>,
     pub store: &'a Store,
     pub pipeline: Option<&'a Pipeline>,
     /// This computer's device id.
@@ -24,6 +34,7 @@ pub struct Ctx<'a> {
 impl<'a> Ctx<'a> {
     pub fn store_only(store: &'a Store) -> Ctx<'a> {
         Ctx {
+            session: Session::Fixture,
             store,
             pipeline: None,
             device_id: String::new(),
@@ -127,6 +138,28 @@ fn clip_json(clip: &clipd_core::Clip) -> Value {
 }
 
 pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
+    match &ctx.session {
+        Session::Paired { code, keystore } => {
+            let p = ctx
+                .pipeline
+                .ok_or_else(|| anyhow::anyhow!("session unavailable"))?;
+            let check = || {
+                if clipd_sync::lock::state(*keystore)? == clipd_sync::lock::LockState::Locked {
+                    bail!("ClipTrail is locked");
+                }
+                crate::grants::authorize(p, code, name)
+            };
+            let grant = check()?;
+            let result = dispatch(ctx, name, args)?;
+            anyhow::ensure!(check()? == grant, "Session changed");
+            Ok(result)
+        }
+        #[cfg(test)]
+        Session::Fixture => dispatch(ctx, name, args),
+    }
+}
+
+fn dispatch(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
     let store = ctx.store;
     match name {
         "search_clips" => {
@@ -153,7 +186,13 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
         }
         "clip_stats" => Ok(text_result(&serde_json::to_value(store.stats()?)?)),
         "list_source_apps" => Ok(text_result(&json!(store.source_apps()?))),
-        "list_collections" => Ok(text_result(&serde_json::to_value(store.collections()?)?)),
+        "list_collections" => {
+            let mut rows = store.collections()?;
+            for (index, row) in rows.iter_mut().enumerate() {
+                row.position = index as i64;
+            }
+            Ok(text_result(&serde_json::to_value(rows)?))
+        }
         "day_counts" => {
             let days = limit_arg(args, 30, 365);
             let now = clipd_core::now_millis();
@@ -225,8 +264,20 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
                 .pipeline
                 .ok_or_else(|| anyhow::anyhow!("live reads unavailable"))?
                 .for_capture(true)?;
-            let raw = clipd_capture::read_current()?
-                .filter(|r| policy.permits_live_source(r.source_app.as_deref()));
+            let raw = clipd_capture::read_current()?;
+            let latest = policy.for_capture(true)?;
+            let raw = match raw {
+                Some(mut r)
+                    if !latest.config().device_only
+                        && latest.permits_live_source(r.source_app.as_deref())
+                        && policy.permits_live_source(r.source_app.as_deref())
+                        && matches!(&r.content,RawContent::Text{text,..} if store.assistant_contains_text(text)?) =>
+                {
+                    r.source_app = None;
+                    Some(r)
+                }
+                _ => None,
+            };
             Ok(text_result(&current_clipboard_json(raw)))
         }
         "save_to_history" => {
@@ -238,7 +289,11 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
             let Some(pipeline) = ctx.pipeline else {
                 bail!("saving isn't available here");
             };
-            let outcome = pipeline.for_capture(false)?.ingest(RawClip {
+            let active = pipeline.for_capture(false)?;
+            if active.config().device_only {
+                bail!("Assistant saves disabled in device-only mode");
+            }
+            let outcome = active.ingest(RawClip {
                 content: RawContent::Text {
                     text: text.to_owned(),
                     html: None,
@@ -246,8 +301,14 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
                 source_app: Some(SAVED_BY.to_owned()),
                 captured_at: clipd_core::now_millis(),
                 source_url: None,
-            })?;
-            Ok(text_result(&match outcome {
+            });
+            // No id or duplicate signal: a guessed value could be hidden.
+            if matches!(ctx.session, Session::Paired { .. }) {
+                return store
+                    .assistant_save_result(outcome)
+                    .map(|saved| text_result(&json!({"accepted":saved})));
+            }
+            Ok(text_result(&match outcome? {
                 IngestOutcome::Stored { id, kind } => {
                     json!({ "saved": true, "id": id, "kind": kind })
                 }
@@ -420,13 +481,13 @@ pub fn definitions() -> Value {
     ,
             {
                 "name": "get_current_clipboard",
-                "description": "What the user has on the clipboard right now ('the error I just copied', 'this link'). Text that looks sensitive is withheld.",
+                "description": "Read current text only if it belongs to the approved collection and live reads are separately authorized.",
                 "annotations": { "readOnlyHint": true, "openWorldHint": false },
                 "inputSchema": { "type": "object", "properties": {} }
             },
             {
                 "name": "save_to_history",
-                "description": "Save text to the user's ClipTrail history (and their synced phone) so they can find or paste it later: a command, link or snippet you produced that they'll want again. Only when it's useful or the user asks.",
+                "description": "Add new text to the approved collection so they can find or paste it later: a command, link or snippet you produced that they'll want again. Only when it's useful or the user asks.",
                 "annotations": { "readOnlyHint": false, "idempotentHint": true, "destructiveHint": false, "openWorldHint": false },
                 "inputSchema": {
                     "type": "object",

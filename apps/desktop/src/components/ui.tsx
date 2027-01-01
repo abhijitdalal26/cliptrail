@@ -1,5 +1,5 @@
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
-import type { LucideIcon } from "lucide-react";
+import type { TablerIcon } from "@tabler/icons-react";
 import { appHue, appName } from "../lib/apps";
 import { cx } from "../lib/cx";
 import { KIND_META } from "../lib/kinds";
@@ -9,7 +9,7 @@ import type { Kind } from "../lib/types";
 type BtnProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "ghost" | "danger";
   size?: "sm" | "md";
-  icon?: LucideIcon;
+  icon?: TablerIcon;
 };
 
 export const Button = forwardRef<HTMLButtonElement, BtnProps>(function Button(
@@ -51,7 +51,7 @@ export function IconButton({
   tooltipSide,
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
-  icon: LucideIcon;
+  icon: TablerIcon;
   label: string;
   active?: boolean;
   size?: number;
@@ -239,7 +239,7 @@ export function Segmented<T extends string>({
   size = "md",
 }: {
   value: T;
-  options: { value: T; label: string; icon?: LucideIcon }[];
+  options: { value: T; label: string; icon?: TablerIcon }[];
   onChange: (v: T) => void;
   size?: "sm" | "md";
 }) {
@@ -277,7 +277,7 @@ export function Chip({
   active?: boolean;
   children: ReactNode;
   onClick?: () => void;
-  icon?: LucideIcon;
+  icon?: TablerIcon;
   onRemove?: () => void;
 }) {
   return (

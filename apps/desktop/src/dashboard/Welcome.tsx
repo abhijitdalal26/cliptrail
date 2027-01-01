@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { EyeOff, ShieldCheck } from "lucide-react";
+import { IconEyeOff as EyeOff, IconShieldCheck as ShieldCheck } from "@tabler/icons-react";
 import { api, errorMessage, listen } from "../lib/api";
 import { prettyKeys } from "../lib/shortcut";
 import type { SettingsView } from "../lib/types";

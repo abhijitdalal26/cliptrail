@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { FileX } from "lucide-react";
+import { IconFileX as FileX } from "@tabler/icons-react";
 import { fileUrl, isTauri } from "../lib/api";
 import { splitPath } from "../lib/format";
 import { mediaKind } from "../lib/media";

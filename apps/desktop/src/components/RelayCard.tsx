@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { formatDistanceToNowStrict } from "date-fns";
-import { CircleCheck, Globe, Lock, Plus, TriangleAlert } from "lucide-react";
+import {
+  IconCircleCheck as CircleCheck,
+  IconWorld as Globe,
+  IconLock as Lock,
+  IconPlus as Plus,
+  IconAlertTriangle as TriangleAlert,
+} from "@tabler/icons-react";
 import { errorMessage } from "../lib/api";
 import { cx } from "../lib/cx";
 import { setSyncView, syncApi, type RelayHello, type RelayView, type SyncView } from "../lib/sync";

@@ -140,6 +140,8 @@ export interface Settings {
   mcp_live_clipboard: boolean;
   /** Strip tracking parameters from copied links before they are stored. */
   clean_links: boolean;
+  text_only: boolean;
+  fixed_reuse_order: boolean;
   device_only: boolean;
   /** Run the LAN sync hub (changed through syncApi.setEnabled). */
   sync_enabled?: boolean;
@@ -156,6 +158,8 @@ export interface Settings {
 }
 
 export interface CaptureState {
+  skip_next?: boolean;
+  withheld?: boolean;
   paused: boolean;
   /** Unix ms when capture resumes automatically; null = until resumed. */
   until: Millis | null;

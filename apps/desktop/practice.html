@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>ClipTrail · Pairing practice</title>
+<style>
+body{font:1rem/1.55 system-ui;margin:6vh auto;padding:0 5vw;max-width:54rem;background:#f5f7fa;color:#162338}
+header{letter-spacing:.13em;text-transform:uppercase;color:#176352;font-weight:bold}
+h1{font-size:clamp(2rem,5vw,3rem);line-height:1.1;letter-spacing:-.04em}
+section,fieldset{background:white;padding:1.4rem;border:1px solid #ccd6e1;border-radius:1rem}
+label{display:block;margin:.6rem 0}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:1rem;margin:1rem 0}
+button{background:#176352;color:white;font:inherit;padding:.5rem 1rem;border:0;border-radius:.5rem}small{color:#465567}input{accent-color:#176352}
+</style>
+<header>ClipTrail / Offline practice</header>
+<h1>What will reach your phone?</h1>
+<p>This simulation uses fictional clips. It never opens your clipboard, profile or network. Try changing the sharing mode before pairing your own devices.</p>
+<fieldset><legend>Practice settings</legend>
+<label><input type="radio" name="mode" id="manual" checked> Selected clips only</label>
+<label><input type="radio" name="mode"> Two-way history</label>
+<label><input type="checkbox" id="offline"> Phone offline</label>
+</fieldset>
+<main><section><h2>Computer</h2>
+<p>Train at 9:30<br><small>Saved before pairing</small></p>
+<button id="send">Send train note</button>
+<p>Gift ideas<br><small>Saved on this device only</small></p>
+<p>Password manager<br><small>Excluded at capture. No history entry.</small></p></section>
+<section aria-live="polite"><h2>Phone</h2><p id="result"></p><p>Buy tea<br><small id="return"></small></p></section></main>
+<p>Changing modes here resets the exercise. Real two-way pairing shares eligible existing history in both directions. Turning on local-only capture later cannot recall previous transfers.</p>
+<script>
+function predict(manual, offline, sent) {
+  return {
+    note: manual && !sent ? "Nothing sent yet." : offline ? "Train note queued until reconnection." : "Train at 9:30",
+    phone: manual ? "Phone note stays on the phone." : offline ? "Phone note waiting to sync." : "Phone note also appears on the computer."
+  };
+}
+const byId = id => document.getElementById(id);
+let sent = false;
+function render() {
+  const manual = byId("manual").checked;
+  const outcome = predict(manual, byId("offline").checked, sent);
+  byId("send").disabled = !manual || sent;
+  byId("result").textContent = outcome.note;
+  byId("return").textContent = outcome.phone;
+}
+document.addEventListener("change", e => { if(e.target.name === "mode") sent = false; render(); });
+byId("send").onclick = () => { sent = true; render(); };
+render();
+</script></html>

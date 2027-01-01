@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
-import { Bot, Check, ChevronDown, Copy } from "lucide-react";
-import { api, errorMessage, type AiClient } from "../lib/api";
+import {
+  IconRobot as Bot,
+  IconCheck as Check,
+  IconChevronDown as ChevronDown,
+  IconCopy as Copy,
+} from "@tabler/icons-react";
+import { useCollections } from "../lib/collections";
+import { type AiGrant, api, errorMessage, type AiClient } from "../lib/api";
 import { relative } from "../lib/format";
 import { cx } from "../lib/cx";
 import { Button, Switch } from "../components/ui";
@@ -64,6 +70,7 @@ export function AssistantsSection({ live, errorLive, onLive }: { live: boolean; 
 
   return (
     <Section title="AI assistants">
+      <SessionAccess live={live} />
       <Row title="Read the live clipboard" error={errorLive}
         desc="Allow connected assistants to request the current clipboard, even before it appears in history. Copies from unknown or excluded apps are withheld.">
         <Switch label="Read the live clipboard" checked={live} onChange={onLive} />
@@ -136,4 +143,55 @@ export function AssistantsSection({ live, errorLive, onLive }: { live: boolean; 
         ))}
     </Section>
   );
+}
+
+function SessionAccess({ live }: { live: boolean }) {
+  const collections = useCollections();
+  const [session, setSession] = useState<AiGrant | null>(null);
+  const [code, setCode] = useState("");
+  const [collection, setCollection] = useState("");
+  const [minutes, setMinutes] = useState(15);
+  const [rights, setRights] = useState({ save: false, pin: false, copy: false, live: false });
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let current = true;
+    const refresh = () => void api.aiSession().then(s => { if (current) setSession(s); }).catch(() => {});
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => { current = false; clearInterval(timer); };
+  }, []);
+  async function update(grant: AiGrant | null) {
+    setError("");
+    try {
+      setSession(await api.aiAuthorize(grant));
+      setCode("");
+      setRights({ save: false, pin: false, copy: false, live: false });
+    } catch (e) { setError(errorMessage(e)); }
+  }
+  return <div className="space-y-3 py-3 text-xs">
+    <p>Ask your assistant to search ClipTrail, then enter its session code. Access starts read-only for one shared collection and ends when ClipTrail quits.</p>
+    {session ? <>
+      <p role="status">{collections.find(c => c.id === session.collection)?.name ?? "Collection unavailable"} · until {new Date(session.expires).toLocaleTimeString()} · Read
+        {session.pin && ", pin"}{session.save && ", save"}{session.copy && ", copy"}{session.live && ", live reads"}</p>
+      <Button size="sm" onClick={() => void update(null)}>Revoke session</Button>
+    </> : <>
+      <div className="flex flex-wrap gap-2">
+        <input className="rounded border border-line p-2" aria-label="Session code" placeholder="16-character code" autoComplete="off" maxLength={16} value={code} onChange={e => setCode(e.target.value.trim().toUpperCase())} />
+        <select className="max-w-48" aria-label="Collection to share" value={collection} onChange={e => setCollection(e.target.value)}>
+          <option value="">Choose collection</option>
+          {collections.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        <select aria-label="Session duration" value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
+          {[5, 15, 30, 60].map(m => <option key={m} value={m}>{m} minutes</option>)}
+        </select>
+      </div>
+      <div className="flex flex-wrap gap-3">
+        {(["save", "pin", "copy", "live"] as const).map(k => <label key={k}><input type="checkbox" disabled={k === "live" && !live} checked={rights[k] && (k !== "live" || live)}
+          onChange={e => setRights({ ...rights, [k]: e.target.checked })} /> {{save:"Save new text",pin:"Pin",copy:"Write clipboard",live:"Read matching live text"}[k]}</label>)}
+      </div>
+      <Button size="sm" disabled={!collection || !/^[0-9A-F]{16}$/.test(code)}
+        onClick={() => void update({ code, collection, ...rights, live: live && rights.live, expires: Date.now() + minutes * 60000 })}>Approve session</Button>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
 }

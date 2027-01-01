@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+test('practice stays offline and distinguishes queued and shared notes', () => {
+  const html = readFileSync(new URL('../practice.html', import.meta.url),'utf8');
+  assert.match(html,/default-src 'none'/);
+  assert.doesNotMatch(html,/navigator|fetch\(|localStorage|__TAURI__|src=/);
+  const script = html.split('<script>')[1].split('</script>')[0];
+  const nodes = {manual:{checked:true},offline:{},send:{},result:{},return:{}};
+  let change;
+  runInNewContext(script, {document:{getElementById:id=>nodes[id],addEventListener:(_,f)=>{change=f;}}});
+  assert.match(nodes.result.textContent,/Nothing/);
+  nodes.offline.checked=true;
+  nodes.send.onclick();
+  assert.match(nodes.result.textContent,/queued/);
+  nodes.offline.checked=false;
+  change({target:{}});
+  assert.equal(nodes.result.textContent,'Train at 9:30');
+  assert.match(nodes.return.textContent,/stays/);
+  nodes.manual.checked=false;
+  change({target:{name:'mode'}});
+  assert.match(nodes.return.textContent,/also appears/);
+  assert.equal(nodes.send.disabled,true);
+});

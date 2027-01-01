@@ -50,6 +50,10 @@ pub struct Settings {
     pub mcp_live_clipboard: bool,
     /// Absolute epoch milliseconds, or i64::MAX for an indefinite pause.
     pub pause_until: Option<i64>,
+    pub skip_next: bool,
+    pub withheld: bool,
+    pub text_only: bool,
+    pub fixed_reuse_order: bool,
     /// Run the LAN sync hub so paired devices share history.
     pub sync_enabled: bool,
     /// TCP port of the sync hub.
@@ -88,6 +92,10 @@ impl Default for Settings {
             device_only: false,
             mcp_live_clipboard: false,
             pause_until: None,
+            skip_next: false,
+            withheld: false,
+            text_only: false,
+            fixed_reuse_order: false,
             sync_enabled: true,
             sync_port: clipd_sync::DEFAULT_PORT,
             auto_update_check: None,
@@ -105,7 +113,12 @@ impl Settings {
         for (field, value) in patch.as_object().ok_or("Expected settings fields")? {
             if matches!(
                 field.as_str(),
-                "sync_port" | "sync_enabled" | "start_at_login" | "pause_until"
+                "sync_port"
+                    | "sync_enabled"
+                    | "start_at_login"
+                    | "pause_until"
+                    | "skip_next"
+                    | "withheld"
             ) || merged.get(field).is_none()
             {
                 return Err("Unsupported settings field".into());

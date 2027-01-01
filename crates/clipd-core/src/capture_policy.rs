@@ -10,6 +10,8 @@ struct Policy {
     max_image_mb: Option<u32>,
     mcp_live_clipboard: bool,
     pause_until: Option<i64>,
+    skip_next: bool,
+    withheld: bool,
     device_only: bool,
 }
 
@@ -23,6 +25,9 @@ impl Pipeline {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Policy::default(),
             Err(_) => bail!("cannot load capture settings"),
         };
+        if policy.skip_next || policy.withheld {
+            bail!("Clipboard capture withheld until the next desktop copy");
+        }
         if policy
             .pause_until
             .is_some_and(|until| until > crate::now_millis())
@@ -80,6 +85,15 @@ fn policy_refreshes_in_open_session() {
     assert!(active.permits_live_source(Some("editor")));
     assert_eq!(active.config().sensitive_ttl_ms, 120000);
     assert!(active.config().device_only);
+    for key in ["skip_next", "withheld"] {
+        std::fs::write(
+            &file,
+            serde_json::json!({(key):true,"mcp_live_clipboard":true}).to_string(),
+        )
+        .unwrap();
+        assert!(p.for_capture(false).is_err());
+        assert!(p.for_capture(true).is_err());
+    }
     std::fs::write(file, "{").unwrap();
     assert!(p.for_capture(false).is_err());
     assert!(p.for_capture(true).is_err());

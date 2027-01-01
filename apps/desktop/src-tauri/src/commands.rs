@@ -73,6 +73,20 @@ pub async fn list_clips(
     .await
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+pub fn saved_searches(
+    app: AppHandle,
+    name: Option<String>,
+    expression: Option<String>,
+) -> CmdResult<Vec<(String, String)>> {
+    let p = pipeline(&app)?;
+    guard("saved searches", || {
+        p.store()
+            .saved_searches(name.as_deref().map(|n| (n, expression.as_deref())))
+    })
+}
+
 #[tauri::command]
 pub async fn get_clip(app: AppHandle, id: String) -> CmdResult<Option<Clip>> {
     let p = pipeline(&app)?;
@@ -392,7 +406,12 @@ pub fn write_back(p: &Pipeline, id: &str, plain: bool) -> CmdResult<Kind> {
                 html: if plain { None } else { clip.html.as_deref() },
             },
         };
-        clipd_capture::write_clip(content)
+        if let WriteContent::Text { text, .. } = &content {
+            let body = *text;
+            crate::reuse::write(body, || clipd_capture::write_clip(content))
+        } else {
+            clipd_capture::write_clip(content)
+        }
     })?;
     tracing::debug!(%id, kind = kind.as_str(), plain, "wrote clip to clipboard");
     Ok(kind)
@@ -485,6 +504,45 @@ pub async fn copy_joined(app: AppHandle, ids: Vec<String>, separator: String) ->
         })
     })
     .await
+}
+
+/// Private one-time edit or excerpt. Never record the draft in history.
+#[cfg(desktop)]
+#[tauri::command]
+pub fn copy_draft(
+    app: AppHandle,
+    id: String,
+    original: String,
+    revision: i64,
+    draft: String,
+) -> CmdResult<()> {
+    let p = pipeline(&app)?;
+    guard("copying draft", || {
+        let clip = p
+            .store()
+            .get(&id)?
+            .ok_or_else(|| anyhow::anyhow!("Clip unavailable"))?;
+        anyhow::ensure!(
+            !clip.summary.masked
+                && !matches!(
+                    clip.summary.kind,
+                    Kind::Sensitive | Kind::File | Kind::Image
+                )
+                && clip
+                    .summary
+                    .expires_at
+                    .is_none_or(|t| t > clipd_core::now_millis())
+                && clip.summary.last_seen_at == revision
+                && clip.text.as_deref() == Some(original.as_str()),
+            "Clip changed. Reopen it."
+        );
+        anyhow::ensure!(
+            !draft.is_empty() && draft.len() <= 2 * 1024 * 1024,
+            "Choose up to 2 MiB of text"
+        );
+        p.protect_derived_text([id.as_str()], &draft)?;
+        clipd_capture::write_sensitive_text(&draft)
+    })
 }
 
 /// Preview of a transform: the text that copy/paste with it would write.
@@ -702,6 +760,21 @@ pub fn capture_state(app: AppHandle) -> CaptureState {
     app.state::<AppState>().capture_state()
 }
 
+#[tauri::command]
+pub fn skip_next_copy(app: AppHandle, armed: bool) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    state.change_settings(
+        |s| {
+            s.skip_next = armed;
+            Ok(())
+        },
+        |_, _| Ok(()),
+    )?;
+    let _ = app.emit("capture-changed", state.capture_state());
+    tray::refresh(&app);
+    Ok(())
+}
+
 /// `minutes`: None = until resumed.
 #[tauri::command]
 pub fn pause_capture(app: AppHandle, minutes: Option<u32>) -> CmdResult<()> {
@@ -875,6 +948,7 @@ pub async fn lock_unlock(app: AppHandle, passphrase: String) -> CmdResult<()> {
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn lock_enable(app: AppHandle, passphrase: String) -> CmdResult<()> {
+    crate::assistants::end_session();
     let core = app.state::<AppState>().core_arc();
     let ks = core.keystore()?;
     blocking(move || clipd_sync::lock::enable(&*ks, &passphrase).map_err(|e| format!("{e:#}")))
@@ -886,6 +960,7 @@ pub async fn lock_enable(app: AppHandle, passphrase: String) -> CmdResult<()> {
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn lock_change(app: AppHandle, current: String, new: String) -> CmdResult<()> {
+    crate::assistants::end_session();
     let core = app.state::<AppState>().core_arc();
     let ks = core.keystore()?;
     blocking(move || clipd_sync::lock::change(&*ks, &current, &new).map_err(|e| format!("{e:#}")))
@@ -897,6 +972,7 @@ pub async fn lock_change(app: AppHandle, current: String, new: String) -> CmdRes
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn lock_disable(app: AppHandle, passphrase: String) -> CmdResult<()> {
+    crate::assistants::end_session();
     let core = app.state::<AppState>().core_arc();
     let ks = core.keystore()?;
     blocking(move || clipd_sync::lock::disable(&*ks, &passphrase).map_err(|e| format!("{e:#}")))

@@ -82,6 +82,9 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
         "pause:15" => change_pause(Pause::Until(clipd_core::now_millis() + 15 * 60_000)),
         "pause:60" => change_pause(Pause::Until(clipd_core::now_millis() + 60 * 60_000)),
         "pause:forever" => change_pause(Pause::Indefinite),
+        "skip" => {
+            let _ = commands::skip_next_copy(app.clone(), !state.capture_state().skip_next);
+        }
         "resume" => change_pause(Pause::Off),
         "autostart" => {
             let al = app.autolaunch();
@@ -267,6 +270,16 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let settings_item = item(app, "settings", "Settings…", None)?;
     let quit = item(app, "quit", "Quit ClipTrail", None)?;
 
+    let skip = item(
+        app,
+        "skip",
+        if capture.skip_next {
+            "Cancel skip next copy"
+        } else {
+            "Skip next copy"
+        },
+        None,
+    )?;
     let pause_or_resume: Box<dyn IsMenuItem<Wry>> = if capture.paused {
         let label = match capture.until {
             Some(t) => {
@@ -298,6 +311,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &picker,
             &recent_menu,
             &sep1,
+            &skip,
             pause_or_resume.as_ref(),
             &autostart,
             &sep2,

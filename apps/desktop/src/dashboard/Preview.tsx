@@ -1,26 +1,26 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { format } from "date-fns";
 import {
-  Check,
-  Clipboard,
-  ClipboardType,
-  Copy,
-  Download,
-  ExternalLink,
-  Eye,
-  EyeOff,
-  FileIcon,
-  FolderMinus,
-  FolderOpen,
-  Loader2,
-  Mail,
-  MousePointerClick,
-  RotateCcw,
-  Save,
-  Star,
-  Timer,
-  Trash2,
-} from "lucide-react";
+  IconCheck as Check,
+  IconClipboard as Clipboard,
+  IconClipboardTypography as ClipboardType,
+  IconCopy as Copy,
+  IconDownload as Download,
+  IconExternalLink as ExternalLink,
+  IconEye as Eye,
+  IconEyeOff as EyeOff,
+  IconFile as FileIcon,
+  IconFolderMinus as FolderMinus,
+  IconFolderOpen as FolderOpen,
+  IconLoader2 as Loader2,
+  IconMail as Mail,
+  IconClick as MousePointerClick,
+  IconRotate as RotateCcw,
+  IconDeviceFloppy as Save,
+  IconStar as Star,
+  IconStopwatch as Timer,
+  IconTrash as Trash2,
+} from "@tabler/icons-react";
 import { ImageSearch } from "./ImageSearch";
 import { api, assetUrl, errorMessage, isTauri } from "../lib/api";
 import { appName } from "../lib/apps";
@@ -127,17 +127,9 @@ export function Preview({ summary, onCopy, onTogglePin, onDelete, toast, trash, 
           <FavoriteName key={favoriteName(s)} clip={s} />
         )}
 
-        {!trash && !isAndroid && phones.length > 0 && !s.masked && (s.kind === "text" || s.kind === "link") && (
-          <div className="flex flex-wrap gap-2 px-5 pt-3">
-            {phones.map((phone) => (
-              <Button key={phone.pair_id} size="sm" onClick={() => {
-                void syncApi.sendPhone(phone.pair_id, s.id).then(
-                  () => toast(`Queued for ${phone.name}`),
-                  (e) => toast(errorMessage(e)),
-                );
-              }}>{phones.length === 1 ? "Send to my phone" : `Send to ${phone.name}`}</Button>
-            ))}
-          </div>
+        {hasActions && !isAndroid && clip?.text && (
+          <TextWorkbench key={s.id + ":" + s.last_seen_at} source={clip.text} summary={s}
+            phones={s.kind === "text" || s.kind === "link" ? phones : []} toast={toast} />
         )}
 
         {/* The content; clicking it copies it (dragging still selects part of it) */}
@@ -1100,4 +1092,62 @@ function FavoriteName({ clip }: { clip: ClipSummary }) {
       </div>
     </form>
   );
+}
+
+function TextWorkbench({ source, summary, phones, toast }: {
+  source: string; summary: ClipSummary; phones: { pair_id: string; name: string }[]; toast: (message: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [query, setQuery] = useState("");
+  const [draft, setDraft] = useState(source);
+  const [selection, setSelection] = useState("");
+  const [status, setStatus] = useState("");
+  const [confirm, setConfirm] = useState<{ id: string; text: string } | null>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const phone = phones.find(p => p.pair_id === confirm?.id);
+  const find = (forward: boolean) => {
+    const el = field.current;
+    if (!el || !query) return;
+    let i = forward ? draft.indexOf(query, el.selectionEnd) : el.selectionStart ? draft.lastIndexOf(query, el.selectionStart - 1) : -1;
+    if (i < 0) i = forward ? draft.indexOf(query) : draft.lastIndexOf(query);
+    if (i < 0) { setStatus("No match"); return; }
+    el.focus();
+    el.setSelectionRange(i, i + query.length);
+    setSelection(query);
+    setStatus("Line " + draft.slice(0, i).split("\n").length);
+    setConfirm(null);
+  };
+  const failed = (e: unknown) => toast(errorMessage(e));
+  if (!editing) return <div className="flex flex-wrap gap-2 px-5 pt-3">
+    <Button size="sm" onClick={() => setEditing(true)}>Find or edit once</Button>
+    {phones.map(p => <Button key={p.pair_id} size="sm" onClick={() => { setEditing(true); setConfirm({ id:p.pair_id, text:source }); }}>Send to {p.name}…</Button>)}
+  </div>;
+  return <div className="space-y-2 px-5 pt-3 text-xs">
+    <div className="flex flex-wrap items-center gap-2">
+      <input className="min-w-0 flex-1" aria-label="Find within item" placeholder="Find within item" value={query} onChange={e => setQuery(e.target.value)} />
+      <Button size="sm" onClick={() => find(false)}>Previous</Button>
+      <Button size="sm" onClick={() => find(true)}>Next</Button>
+      <span role="status">{status}</span>
+    </div>
+    <textarea ref={field} dir="auto" className="h-40 w-full rounded border border-line p-2" aria-label="Temporary plain text" spellCheck={false} value={draft}
+      onSelect={e => { const el = e.currentTarget; setSelection(el.value.slice(el.selectionStart, el.selectionEnd)); setConfirm(null); }}
+      onChange={e => { setDraft(e.target.value); setConfirm(null); setSelection(""); setStatus(""); }} />
+    <p>Temporary plain text. Edits won’t change history. Select original text to send just that passage.</p>
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" disabled={!draft} onClick={() => void api.copyDraft(summary.id, source, summary.last_seen_at, selection || draft).then(() => toast("Copied for pasting"), failed)}>
+        {selection ? "Copy selection" : "Copy once"}
+      </Button>
+      {!confirm && draft === source && phones.map(p => <Button key={p.pair_id} size="sm" onClick={() => setConfirm({ id:p.pair_id, text:selection || source })}>
+        Review {selection ? "selection" : "full text"} for {p.name}
+      </Button>)}
+      <Button size="sm" onClick={() => { setEditing(false); setDraft(source); setConfirm(null); setSelection(""); setStatus(""); }}>Cancel</Button>
+    </div>
+    {confirm && phone && <>
+      <pre dir="auto" className="max-h-40 overflow-auto whitespace-pre-wrap break-words">{confirm.text}</pre>
+      <Button size="sm" onClick={() => {
+        setConfirm(null);
+        void syncApi.sendPhone(phone.pair_id, summary.id, source, summary.last_seen_at, confirm.text).then(() => toast("Queued for " + phone.name), failed);
+      }}>Send exactly this to {phone.name}</Button>
+    </>}
+  </div>;
 }

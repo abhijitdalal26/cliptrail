@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CalendarDays } from "lucide-react";
+import { IconCalendarWeek as CalendarDays } from "@tabler/icons-react";
 import { dayKey } from "../lib/format";
 import { dateBounds } from "../dashboard/navigation";
 import { Modal } from "./Modal";
