@@ -10,7 +10,8 @@ import { type AiGrant, api, errorMessage, type AiClient } from "../lib/api";
 import { relative } from "../lib/format";
 import { cx } from "../lib/cx";
 import { Button, Switch } from "../components/ui";
-import { Row, Section } from "./SettingsDialog";
+import { Row } from "../components/SettingsFields";
+import { Section } from "./SettingsDialog";
 
 const DOCS = "https://abhijitdalal26.github.io/cliptrail/docs/ai-assistants.html";
 

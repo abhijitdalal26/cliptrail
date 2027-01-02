@@ -7,7 +7,7 @@ export async function copySelected(files: string[], index: number, copy: (i: num
 }
 
 export function favoriteName(clip: ClipSummary) {
-  return clip.pinned && !clip.deleted_at && !clip.masked && clip.kind !== "sensitive" ? clip.alias ?? null : null;
+  return clip.pinned && clip.deleted_at == null && !clip.masked && clip.kind !== "sensitive" ? clip.alias ?? null : null;
 }
 
 export function excerptFor(clip: ClipSummary) {
@@ -33,10 +33,16 @@ export function phoneDestination(text: string): string | null {
 
 /** Strict local TSV preview. Quoted or ragged selections retain their plain fallback. */
 export function sheetShape(text: string) {
-  if (text.length > 65536 || !text.includes("\t") || /["\0]/.test(text)) return null;
+  if (text.length > 65536 || !text.includes("\t") || text.includes('"')) return null;
+  // Mirror the native table writer's UTF-8 budget and cell restrictions.
+  if (new TextEncoder().encode(text).length > 65536) return null;
   const rows=text.replace(/\r?\n$/, "").split(/\r?\n/);
   if (rows.length > 500) return null;
   const width=rows[0].split("\t").length;
-  if (width < 2 || width > 64 || rows.some(s=>s.split("\t").length !== width)) return null;
+  if (width < 2 || width > 64) return null;
+  for (const row of rows) {
+    const cells = row.split("\t");
+    if (cells.length !== width || cells.some(cell => /\p{Cc}/u.test(cell) || /^\p{White_Space}*[=+@-]/u.test(cell))) return null;
+  }
   return {rows:rows.length, columns:width};
 }

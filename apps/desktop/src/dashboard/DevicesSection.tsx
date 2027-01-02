@@ -1,5 +1,6 @@
+import { Row } from "../components/SettingsFields";
 import { syncProgress } from "../lib/syncProgress";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { formatDistanceToNowStrict } from "date-fns";
 import {
   IconCircleCheck as CircleCheck,
@@ -7,7 +8,6 @@ import {
   IconQrcode as QrCode,
   IconRefresh as RefreshCw,
   IconShieldCheck as ShieldCheck,
-  IconAlertTriangle as TriangleAlert,
   IconWifi as Wifi,
 } from "@tabler/icons-react";
 import { errorMessage, listen } from "../lib/api";
@@ -68,7 +68,7 @@ export function DevicesSection() {
       <div className="divide-y divide-[var(--border)] overflow-visible rounded-xl border border-line bg-panel">
         {view.phones?.map((phone) => (
           <div key={phone.pair_id}>
-          <Row title={phone.name} desc={`${phone.online ? "Online now" : `Last seen ${ago(phone.last_seen)}`} · Computer to phone. Applies to future selections. Queued items can still arrive.`}>
+          <Row warning title={phone.name} desc={`${phone.online ? "Online now" : `Last seen ${ago(phone.last_seen)}`} · Computer to phone. Applies to future selections. Queued items can still arrive.`}>
             <select aria-label={"Future sends to " + phone.name} value={phone.policy} disabled={busy}
               onChange={e => void run(() => syncApi.phonePolicy(phone.pair_id, e.target.value))}>
               <option value="both">Text and links</option>
@@ -103,7 +103,7 @@ export function DevicesSection() {
           )}
           </div>
         ))}
-        <Row
+        <Row warning
           title="Encrypted sync"
           desc={
             <>
@@ -432,7 +432,7 @@ function PortRow({
   const valid = Number.isInteger(n) && n >= 1024 && n <= 65535;
   const dirty = draft !== String(view.port);
   return (
-    <Row
+    <Row warning
       title="Network"
       desc={
         <span className="flex items-start gap-1.5">
@@ -466,35 +466,5 @@ function PortRow({
         )}
       </div>
     </Row>
-  );
-}
-
-function Row({
-  title,
-  desc,
-  error,
-  children,
-}: {
-  title: string;
-  desc?: ReactNode;
-  error?: string | null;
-  children: ReactNode;
-}) {
-  return (
-    <div className="px-4 py-3.5">
-      <div className="flex items-center gap-6">
-        <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-medium text-fg">{title}</div>
-          {desc && <div className="mt-0.5 text-[12px] leading-[1.45] text-fg-3">{desc}</div>}
-        </div>
-        <div className="shrink-0">{children}</div>
-      </div>
-      {error && (
-        <div className="anim-fade mt-2 flex items-center gap-1.5 text-[12px] font-medium text-danger">
-          <TriangleAlert size={12.5} className="shrink-0" />
-          {error}
-        </div>
-      )}
-    </div>
   );
 }

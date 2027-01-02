@@ -10,7 +10,10 @@ export function remoteImageFile(kind: string, files: string[]): boolean {
 
 /** "image" | "video" for files the app can preview (mirrors fileproto.rs). */
 export function mediaKind(path: string): "image" | "video" | null {
-  const ext = path.split(/[/\\]/).pop()?.split(".").pop()?.toLowerCase() ?? "";
+  const name = path.split(/[/\\]/).pop() ?? "";
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return null;
+  const ext = name.slice(dot + 1).toLowerCase();
   if (IMAGE_EXT.has(ext)) return "image";
   if (VIDEO_EXT.has(ext)) return "video";
   return null;

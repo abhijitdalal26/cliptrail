@@ -56,7 +56,7 @@ export function createHistory(pageSize: number, read: ReadPage, trash = false) {
     } catch (e) {
       if (gen !== generation) return;
       const error = typeof e === "string" ? e : e instanceof Error ? e.message : "Couldn’t load clips.";
-      update({ loading: false, loadingMore: false, error });
+      update({ loading: false, loadingMore: false, error: error || "Couldn’t load clips." });
     }
   };
   return {

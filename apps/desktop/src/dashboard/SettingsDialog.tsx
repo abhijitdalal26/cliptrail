@@ -2,14 +2,11 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   IconChevronDown as ChevronDown,
   IconFolderOpen as FolderOpen,
-  IconDeviceDesktop as Monitor,
-  IconMoon as Moon,
   IconPlus as Plus,
   IconPower as Power,
   IconRefresh as RefreshCw,
   IconRotate as RotateCcw,
   IconShieldCheck as ShieldCheck,
-  IconSun as Sun,
   IconTrash as Trash2,
   IconX as X,
 } from "@tabler/icons-react";
@@ -18,9 +15,10 @@ import { cx } from "../lib/cx";
 import { useEvent } from "../lib/hooks";
 import { untilLabel } from "../lib/format";
 import { accelFromEvent, prettyKeys, validAccel } from "../lib/shortcut";
-import { setThemePref } from "../lib/theme";
+import { useSettingsForm } from "../lib/useSettingsForm";
+import { Row, ThemePicker } from "../components/SettingsFields";
 import { checkForUpdates, useUpdates } from "../lib/updates";
-import type { Settings, SettingsView, ThemePref } from "../lib/types";
+import type { Settings } from "../lib/types";
 import { ClearHistoryDialog } from "../components/ClearHistoryDialog";
 import { Modal } from "../components/Modal";
 import { Button, Kbd, Segmented, Switch } from "../components/ui";
@@ -29,8 +27,7 @@ import { AssistantsSection } from "./AssistantsSection";
 import { LockSection } from "./LockSection";
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const [view, setView] = useState<SettingsView | null>(null);
-  const [errors, setErrors] = useState<Record<string, string | null>>({});
+  const { view, save, errors, setView, setErrors } = useSettingsForm();
   const [favorites, setFavorites] = useState<{ id: string; alias: string }[]>([]);
   useEffect(() => {
     let revision = 0;
@@ -47,16 +44,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   }, []);
   const [clearing, setClearing] = useState(false);
 
-  useEffect(() => {
-    const load = () => void api.getSettings().then(setView).catch(() => undefined);
-    load();
-    const a = listen("settings-changed", load);
-    const b = listen("capture-changed", load);
-    return () => {
-      a();
-      b();
-    };
-  }, []);
 
   if (!view) return null;
   const s = view.settings;
@@ -69,17 +56,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const slotErr = hkErr?.startsWith("Favorite shortcuts") ? hkErr : null;
   const pickerHkErr = hkErr && !dashHkErr && !slotErr ? hkErr : null;
 
-  const save = async (patch: Partial<Settings>, field: string) => {
-    try {
-      const v = await api.updateSettings(patch);
-      setView(v);
-      setErrors((e) => ({ ...e, [field]: null }));
-      return true;
-    } catch (e) {
-      setErrors((x) => ({ ...x, [field]: errorMessage(e) }));
-      return false;
-    }
-  };
 
   return (
     <>
@@ -216,18 +192,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
         <Section title="Appearance">
           <Row title="Theme" desc="Follow the system, or pick one.">
-            <Segmented<ThemePref>
-              value={s.theme}
-              onChange={(t) => {
-                setThemePref(t, false);
-                void save({ theme: t }, "theme");
-              }}
-              options={[
-                { value: "system", label: "System", icon: Monitor },
-                { value: "light", label: "Light", icon: Sun },
-                { value: "dark", label: "Dark", icon: Moon },
-              ]}
-            />
+            <ThemePicker s={s} save={save} />
           </Row>
         </Section>
 
@@ -414,31 +379,6 @@ export function Section({ title, children }: { title: string; children: ReactNod
         {children}
       </div>
     </section>
-  );
-}
-
-export function Row({
-  title,
-  desc,
-  error,
-  children,
-}: {
-  title: string;
-  desc?: ReactNode;
-  error?: string | null;
-  children: ReactNode;
-}) {
-  return (
-    <div className="px-4 py-3.5">
-      <div className="flex items-center gap-6">
-        <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-medium text-fg">{title}</div>
-          {desc && <div className="mt-0.5 text-[12px] leading-[1.45] text-fg-3">{desc}</div>}
-        </div>
-        <div className="shrink-0">{children}</div>
-      </div>
-      {error && <div className="anim-fade mt-2 text-[12px] font-medium text-danger">{error}</div>}
-    </div>
   );
 }
 

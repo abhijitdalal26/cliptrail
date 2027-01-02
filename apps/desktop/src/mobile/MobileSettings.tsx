@@ -9,15 +9,13 @@ import {
   IconClipboardText as ClipboardPaste,
   IconLink as Link2,
   IconDeviceDesktop as Monitor,
-  IconMoon as Moon,
   IconQrcode as QrCode,
   IconRefresh as RefreshCw,
   IconShieldCheck as ShieldCheck,
-  IconSun as Sun,
   IconTrash as Trash2,
   IconPlugConnectedX as Unplug,
 } from "@tabler/icons-react";
-import { api, errorMessage, listen } from "../lib/api";
+import { api, errorMessage } from "../lib/api";
 import { androidApi, type AndroidStatus, type SettingsScreen } from "../lib/android";
 import { cx } from "../lib/cx";
 import { untilLabel } from "../lib/format";
@@ -33,12 +31,13 @@ import {
   useSyncView,
   type PairOutcome,
 } from "../lib/sync";
-import { setThemePref } from "../lib/theme";
-import type { Settings, SettingsView, ThemePref } from "../lib/types";
+import { useSettingsForm } from "../lib/useSettingsForm";
+import { Row, ThemePicker } from "../components/SettingsFields";
+import type { SettingsView } from "../lib/types";
 import { ClearHistoryDialog } from "../components/ClearHistoryDialog";
 import { RelayCard } from "../components/RelayCard";
-import { Button, Segmented, Switch } from "../components/ui";
-import { Row, Section, Select } from "../dashboard/SettingsDialog";
+import { Button, Switch } from "../components/ui";
+import { Section, Select } from "../dashboard/SettingsDialog";
 import { UpdatesSection } from "./MobileUpdates";
 
 function ago(t: number | null | undefined): string {
@@ -72,30 +71,10 @@ export function MobileSettings({
   onPairLinkUsed: () => void;
   onClose: () => void;
 }) {
-  const [view, setView] = useState<SettingsView | null>(null);
-  const [errors, setErrors] = useState<Record<string, string | null>>({});
+  const { view, save, errors } = useSettingsForm();
   const [clearing, setClearing] = useState(false);
 
-  useEffect(() => {
-    const load = () => void api.getSettings().then(setView).catch(() => undefined);
-    load();
-    const a = listen("settings-changed", load);
-    const b = listen("capture-changed", load);
-    return () => {
-      a();
-      b();
-    };
-  }, []);
 
-  const save = async (patch: Partial<Settings>, field: string) => {
-    if (!view) return;
-    try {
-      setView(await api.updateSettings(patch));
-      setErrors((e) => ({ ...e, [field]: null }));
-    } catch (e) {
-      setErrors((x) => ({ ...x, [field]: errorMessage(e) }));
-    }
-  };
 
   const s = view?.settings;
 
@@ -123,18 +102,7 @@ export function MobileSettings({
               <Section title="Appearance">
                 <div className="px-4 py-3.5">
                   <div className="mb-2.5 text-[13px] font-medium text-fg">Theme</div>
-                  <Segmented<ThemePref>
-                    value={s.theme}
-                    onChange={(t) => {
-                      setThemePref(t, false);
-                      void save({ theme: t }, "theme");
-                    }}
-                    options={[
-                      { value: "system", label: "System", icon: Monitor },
-                      { value: "light", label: "Light", icon: Sun },
-                      { value: "dark", label: "Dark", icon: Moon },
-                    ]}
-                  />
+                  <ThemePicker s={s} save={save} />
                 </div>
               </Section>
 

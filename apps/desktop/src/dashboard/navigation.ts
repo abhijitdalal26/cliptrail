@@ -22,7 +22,9 @@ export function dateBounds(start: string, end: string) {
   const from = start ? localDay(start) : null;
   const to = localDay(end);
   if (!to || (start && !from) || (from && from > to)) return null;
-  to.setDate(to.getDate() + 1);
+  // setDate would carry 01:00 into tomorrow when the selected day
+  // started with a midnight clock change.
+  to.setHours(24, 0, 0, 0);
   return { from: from?.getTime() ?? null, to: to.getTime() };
 }
 

@@ -2,7 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { IconLock as LockKeyhole } from "@tabler/icons-react";
 import { api, errorMessage, listen, type LockView } from "../lib/api";
 import { Button, Switch } from "../components/ui";
-import { Row, Section } from "./SettingsDialog";
+import { Row } from "../components/SettingsFields";
+import { Section } from "./SettingsDialog";
 
 type Mode = "idle" | "enable" | "change" | "disable";
 
