@@ -9,7 +9,8 @@ repository.workspace = true
 [features]
 default = ["hub", "os-keychain"]
 # The LAN hub server (desktop only). Clients (Android) build without it.
-hub = ["dep:axum", "dep:qrcode"]
+hub = ["control-stream", "dep:qrcode"]
+control-stream = ["dep:axum"]
 # Store keys in the OS keychain (Windows Credential Manager, macOS Keychain).
 # Elsewhere (Linux, Android) keys go to a 0600 file or a platform store
 # plugged in through the `KeyStore` trait.

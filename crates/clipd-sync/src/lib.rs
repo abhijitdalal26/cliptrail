@@ -33,6 +33,8 @@ pub const MAX_MANUAL_TEXT_BYTES: usize = 1024 * 1024;
 pub fn manual_space(id: &str) -> bool {
     id.starts_with("manual-")
 }
+#[cfg(feature = "control-stream")]
+pub mod control_stream;
 pub mod pairing;
 pub mod relay;
 pub mod relay_link;

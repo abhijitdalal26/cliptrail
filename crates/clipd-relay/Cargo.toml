@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Protocol types and signature checks only (no hub, no keychain).
-clipd-sync = { workspace = true }
+clipd-sync = { workspace = true, features = ["control-stream"] }
 clipd-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true

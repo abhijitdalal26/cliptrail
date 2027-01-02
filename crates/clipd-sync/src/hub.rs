@@ -59,8 +59,6 @@ pub const MAX_PUSH: usize = 500;
 pub const MAX_PAGE: u32 = 500;
 const EVENTS_BODY_LIMIT: usize = 64 * 1024 * 1024;
 const BLOB_BODY_LIMIT: usize = clipd_core::synced::MAX_SYNCED_IMAGE_BYTES + 1024;
-/// Largest WebSocket message a device may send on the stream.
-const MAX_WS_IN: usize = 64 * 1024;
 const PING_EVERY: Duration = Duration::from_secs(20);
 const REVOKE_CHECK_EVERY: Duration = Duration::from_secs(5);
 const LOCAL_POLL: Duration = Duration::from_secs(1);
@@ -1358,8 +1356,7 @@ async fn stream(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let device = authenticate(&hub, &method, &uri, &headers, b"")?;
-    // Devices never send anything but pongs and close frames.
-    let ws = ws.max_message_size(MAX_WS_IN).max_frame_size(MAX_WS_IN);
+    let ws = crate::control_stream::bounded(ws);
     Ok(ws.on_upgrade(move |socket| ws_session(hub, device, q.since, socket)))
 }
 

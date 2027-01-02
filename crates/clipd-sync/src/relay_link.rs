@@ -811,13 +811,26 @@ fn set_live(sh: &LinkShared, url: &str, state: &str, error: Option<String>) {
     }
 }
 
+fn prune_due(previous: Option<Instant>, now: Instant) -> bool {
+    previous.is_none_or(|last| now.saturating_duration_since(last) > Duration::from_secs(3600))
+}
+
+#[test]
+fn property_first_prune_is_independent_of_system_uptime() {
+    let now = Instant::now();
+    assert!(prune_due(None, now));
+    for secs in [0, 1, 3599, 3600, 3601, 86400] {
+        let later = now + Duration::from_secs(secs);
+        assert_eq!(prune_due(Some(now), later), secs > 3600);
+        assert!(!prune_due(Some(later), now));
+    }
+}
+
 /// Keeps one session task per configured relay; hub housekeeping.
 async fn supervise(sh: Arc<LinkShared>) {
     let mut stop = sh.stop.clone();
     let mut sessions: HashMap<String, (watch::Sender<bool>, JoinHandle<()>)> = HashMap::new();
-    let mut last_prune = Instant::now()
-        .checked_sub(Duration::from_secs(3600))
-        .unwrap_or_else(Instant::now);
+    let mut last_prune = None;
     loop {
         if *stop.borrow() {
             break;
@@ -847,8 +860,8 @@ async fn supervise(sh: Arc<LinkShared>) {
         {
             tracing::debug!("relay housekeeping: {e:#}");
         }
-        if last_prune.elapsed() > Duration::from_secs(3600) {
-            last_prune = Instant::now();
+        if prune_due(last_prune, Instant::now()) {
+            last_prune = Some(Instant::now());
             let e = sh.engine.clone();
             let _ = blocking(move || e.db.prune_seen(now_millis() - SEEN_TTL_MS)).await;
         }
@@ -1497,4 +1510,177 @@ async fn fetch_blob(sh: &LinkShared, conn: &RelayConn, blob_id: &str, hash: &[u8
         let _ = sh.notices.send(SyncNotice::ClipsChanged { count: 1 });
     }
     Ok(attached)
+}
+
+#[cfg(all(test, feature = "hub"))]
+mod failure_tests {
+    use super::*;
+    use crate::{MemoryKeyStore, db::DeviceRow, envelope::ClipAdded};
+    use axum::{
+        Router,
+        http::StatusCode,
+        routing::{delete, put},
+    };
+    use std::path::PathBuf;
+
+    struct Sandbox(PathBuf);
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn fixture() -> Result<(Sandbox, Arc<LinkShared>)> {
+        let dir =
+            Sandbox(std::env::temp_dir().join(format!("ct-retry-{}", ulid::Ulid::generate())));
+        let ks = Arc::new(MemoryKeyStore::default());
+        crate::init_hub(&dir.0, &*ks, "Hub")?;
+        let engine = Arc::new(Engine::open(&dir.0, &*ks)?);
+        Ok((
+            dir,
+            Arc::new(LinkShared {
+                engine,
+                keystore: ks,
+                notices: broadcast::channel(8).0,
+                live: Mutex::default(),
+                wake: Notify::new(),
+                config_wake: Notify::new(),
+                stop: watch::channel(false).1,
+                fetch_images: false,
+                apply_lock: Arc::default(),
+                mode: Mode::Hub {
+                    publish: Arc::new(|_| {}),
+                },
+            }),
+        ))
+    }
+
+    async fn fake_relay(
+        e: &Engine,
+        revoke: u16,
+        rotate: u16,
+        purge: u16,
+        at: i64,
+    ) -> Result<String> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let app = Router::new()
+            .route(
+                "/v1/devices/{id}",
+                delete(move || async move { StatusCode::from_u16(revoke).unwrap() }),
+            )
+            .route(
+                "/v1/enroll-key",
+                put(move || async move { StatusCode::from_u16(rotate).unwrap() }),
+            )
+            .route(
+                "/v1/space",
+                delete(move || async move { StatusCode::from_u16(purge).unwrap() }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        e.db.upsert_relay(
+            &url,
+            &e.seal_enroll(&url, &DeviceKey::generate().seed())?,
+            at,
+            true,
+        )?;
+        Ok(url)
+    }
+
+    #[tokio::test]
+    async fn property_failed_purge_keeps_local_relay() -> Result<()> {
+        let (dir, sh) = fixture()?;
+        for code in [401, 403, 429, 500, 503, 204] {
+            let url = fake_relay(&sh.engine, 204, 204, code, 1).await?;
+            let result = relay_remove(&dir.0, sh.keystore.clone(), &url, true).await;
+            assert_eq!(result.is_err(), code != 204);
+            assert_eq!(sh.engine.db.relay(&url)?.is_some(), code != 204);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn property_partial_outage_preserves_housekeeping() -> Result<()> {
+        for (revoke, rotate) in [(503, 204), (204, 500), (401, 204), (404, 429)] {
+            let (_dir, sh) = fixture()?;
+            let e = &sh.engine;
+            let failed = fake_relay(e, revoke, rotate, 204, 1).await?;
+            let healthy = fake_relay(e, 204, 204, 204, 2).await?;
+            e.db.upsert_device(
+                &DeviceRow {
+                    id: "peer".into(),
+                    platform: "linux".into(),
+                    name: "peer".into(),
+                    paired_at: 1,
+                    revoked_at: None,
+                    last_seen: None,
+                    is_self: false,
+                },
+                None,
+            )?;
+            assert!(e.db.revoke_device("peer", 2)?);
+            e.db.set("space_config_dirty", "1")?;
+            let before = e.db.envelope_count()?;
+            hub_housekeeping(&sh).await?;
+            assert!(!e.db.relay_revoked(&failed, "peer")?);
+            assert!(e.db.relay_revoked(&healthy, "peer")?);
+            assert_eq!(e.db.envelope_count()?, before + 1);
+            assert_eq!(e.db.get("space_config_dirty")?.as_deref(), Some("0"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn property_failed_apply_is_retryable() -> Result<()> {
+        let (dir, sh) = fixture()?;
+        let e = &sh.engine;
+        let url = fake_relay(e, 204, 204, 204, 1).await?;
+        let conn = conn_for(&sh, &url).await?;
+        let db = clipd_core::dbkey::open_connection(&dir.0.join("clips.db"))?;
+        let mut previous = 0;
+        for seq in [1, 2, 9, 200] {
+            let hash = vec![seq as u8; 32];
+            let event = Event::ClipAdded(Box::new(ClipAdded {
+                hash: b64(&hash),
+                kind: clipd_core::Kind::Text,
+                subkind: None,
+                text: Some(format!("retry fixture {seq}")),
+                html: None,
+                files: vec![],
+                source_app: None,
+                origin: "dev".into(),
+                created_at: 10,
+                last_seen_at: 11,
+                copy_count: 1,
+                image: None,
+            }));
+            let env = Envelope::seal(&e.keys, &e.space.space_id, "dev", 100, &event)?;
+            let id = env.event_id.clone();
+            let page = vec![SeqEnvelope { seq, env }];
+            db.execute_batch("CREATE TRIGGER fail_insert BEFORE INSERT ON clips BEGIN SELECT RAISE(ABORT,'forced write failure'); END;")?;
+            let err = incoming(&sh, &conn, page.clone()).await.unwrap_err();
+            assert!(
+                format!("{err:#}").contains("forced write failure"),
+                "{err:#}"
+            );
+            assert_eq!(e.db.relay(&url)?.unwrap().pull_seq, previous);
+            assert!(e.db.seen_src(&id)?.is_none());
+            db.execute_batch("DROP TRIGGER fail_insert")?;
+            incoming(&sh, &conn, page.clone()).await?;
+            incoming(&sh, &conn, page).await?;
+            assert_eq!(e.db.relay(&url)?.unwrap().pull_seq, seq);
+            assert!(e.db.seen_src(&id)?.is_some());
+            assert_eq!(
+                e.pipeline
+                    .store()
+                    .get_by_hash(&hash)?
+                    .unwrap()
+                    .clip
+                    .summary
+                    .copy_count,
+                1
+            );
+            previous = seq;
+        }
+        Ok(())
+    }
 }

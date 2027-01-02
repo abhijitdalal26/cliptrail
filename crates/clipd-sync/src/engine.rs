@@ -331,7 +331,11 @@ impl Engine {
                 .image_path
                 .as_deref()
                 .and_then(|p| std::fs::metadata(p).ok())
-                .is_some_and(|m| m.len() <= clipd_core::synced::MAX_SYNCED_IMAGE_BYTES as u64);
+                .is_some_and(|m| {
+                    m.is_file()
+                        && (1..=clipd_core::synced::MAX_SYNCED_IMAGE_BYTES as u64)
+                            .contains(&m.len())
+                });
             let blob_id = self.keys.blob_id(&c.content_hash);
             if has_full {
                 blob = Some((blob_id.clone(), c.content_hash.clone()));
@@ -1030,6 +1034,78 @@ fn collection_event(st: CollectionState) -> LocalEvent {
 
 #[cfg(test)]
 mod recovery_tests {
+    #[test]
+    fn property_blob_advertisement_tracks_available_images() -> Result<()> {
+        use clipd_core::{IngestOutcome, RawClip, RawContent};
+        let dir = std::env::temp_dir().join(format!("ct-blob-{}", ulid::Ulid::generate()));
+        let ks = MemoryKeyStore::default();
+        crate::init_hub(&dir, &ks, "Hub")?;
+        let e = Engine::open(&dir, &ks)?;
+        let IngestOutcome::Stored { id, .. } = e.pipeline.ingest(RawClip {
+            content: RawContent::Image {
+                width: 10,
+                height: 10,
+                rgba: vec![255; 400],
+            },
+            source_app: None,
+            source_url: None,
+            captured_at: now_millis(),
+        })?
+        else {
+            panic!()
+        };
+        let store = e.pipeline.store();
+        let mut row = store
+            .get_by_hash(&store.content_hash(&id)?.unwrap())?
+            .unwrap();
+        let full = row.clip.image_path.take().unwrap();
+        let empty = dir.join("empty");
+        std::fs::write(&empty, [])?;
+        for (path, present) in [
+            (None, false),
+            (
+                Some(dir.join("missing").to_string_lossy().into_owned()),
+                false,
+            ),
+            (Some(dir.to_string_lossy().into_owned()), false),
+            (Some(empty.to_string_lossy().into_owned()), false),
+            (Some(full), true),
+        ] {
+            row.clip.image_path = path;
+            let local = e.clip_event(&row).unwrap();
+            let Event::ClipAdded(add) = local.event else {
+                panic!()
+            };
+            let img = add.image.unwrap();
+            assert_eq!(local.blob.is_some(), present);
+            assert_eq!(!img.blob_id.is_empty(), present);
+            assert!(img.thumb.is_some());
+        }
+        drop(e);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn property_thumbnail_budget_and_blob_names() {
+        for size in 0..=50 {
+            assert_eq!(super::valid_blob_id(&"x".repeat(size)), size == 22);
+        }
+        for (width, height) in [(480, 320), (320, 480), (2048, 50)] {
+            let img = image::RgbaImage::from_fn(width, height, |x, y| {
+                let n = (x + width * y).wrapping_mul(2654435761);
+                image::Rgba((n ^ (n >> 11)).to_le_bytes())
+            });
+            let mut png = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            let shrunk = super::shrink_thumb(png.get_ref()).unwrap();
+            assert!(shrunk.len() <= super::INLINE_THUMB_MAX);
+            let small = image::load_from_memory(&shrunk).unwrap();
+            assert!(small.width().max(small.height()) <= 240);
+            assert!(small.width() > 0 && small.height() > 0);
+        }
+    }
+
     use super::*;
     use crate::keystore::MemoryKeyStore;
 
