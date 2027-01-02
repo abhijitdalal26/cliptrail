@@ -74,8 +74,7 @@ fn respond(status: StatusCode, body: Vec<u8>, png: bool) -> Response<Vec<u8>> {
     if png {
         b = b
             .header(header::CONTENT_TYPE, "image/png")
-            // Ids are content-addressed per clip; a file never changes.
-            .header(header::CACHE_CONTROL, "private, max-age=86400, immutable");
+            .header(header::CACHE_CONTROL, "no-store");
     }
     b.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(body)
@@ -90,6 +89,10 @@ pub fn handle<R: Runtime>(
     let app = ctx.app_handle().clone();
     let url_path = request.uri().path().to_owned();
     std::thread::spawn(move || {
+        #[cfg(desktop)]
+        if !crate::session::preview_allowed() {
+            return responder.respond(respond(StatusCode::FORBIDDEN, Vec::new(), false));
+        }
         let Some(state) = app.try_state::<AppState>() else {
             return responder.respond(respond(StatusCode::SERVICE_UNAVAILABLE, Vec::new(), false));
         };
@@ -97,12 +100,16 @@ pub fn handle<R: Runtime>(
             None => respond(StatusCode::FORBIDDEN, Vec::new(), false),
             Some(path) => match clipd_core::read_image(&path) {
                 Ok(png) => respond(StatusCode::OK, png, true),
-                Err(e) => {
-                    tracing::debug!(error = %e, "clipimg: image unavailable");
+                Err(_) => {
+                    tracing::debug!("clipimg: image unavailable");
                     respond(StatusCode::NOT_FOUND, Vec::new(), false)
                 }
             },
         };
+        #[cfg(desktop)]
+        if !crate::session::preview_allowed() {
+            return responder.respond(respond(StatusCode::FORBIDDEN, Vec::new(), false));
+        }
         responder.respond(res);
     });
 }
@@ -110,6 +117,12 @@ pub fn handle<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decrypted_images_must_not_enter_the_webview_cache() {
+        let image = respond(StatusCode::OK, vec![1], true);
+        assert_eq!(image.headers()[header::CACHE_CONTROL], "no-store");
+    }
 
     #[test]
     fn only_image_files_in_the_data_dir() {

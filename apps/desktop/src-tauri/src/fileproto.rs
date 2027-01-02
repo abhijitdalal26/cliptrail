@@ -125,6 +125,9 @@ pub fn handle<R: Runtime>(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     std::thread::spawn(move || {
+        if !crate::session::preview_allowed() {
+            return responder.respond(empty(StatusCode::FORBIDDEN));
+        }
         let Some(path) = percent_decode(url_path.trim_start_matches('/')) else {
             return responder.respond(empty(StatusCode::BAD_REQUEST));
         };
@@ -134,10 +137,13 @@ pub fn handle<R: Runtime>(
         if !p.store().has_file(&path).unwrap_or(false) {
             return responder.respond(empty(StatusCode::FORBIDDEN));
         }
-        let res = serve(Path::new(&path), range.as_deref()).unwrap_or_else(|e| {
-            tracing::debug!(error = %e, "clipfile: file unavailable");
+        let res = serve(Path::new(&path), range.as_deref()).unwrap_or_else(|_| {
+            tracing::debug!("clipfile: file unavailable");
             empty(StatusCode::NOT_FOUND)
         });
+        if !crate::session::preview_allowed() {
+            return responder.respond(empty(StatusCode::FORBIDDEN));
+        }
         responder.respond(res);
     });
 }

@@ -77,6 +77,9 @@ pub fn create_windows(app: &AppHandle, start_hidden: bool) -> tauri::Result<()> 
     // Closing the dashboard hides it to the tray.
     let main_handle = main.clone();
     main.on_window_event(move |e| {
+        if let WindowEvent::Focused(true) = e {
+            crate::session::check_idle(main_handle.app_handle());
+        }
         if let WindowEvent::CloseRequested { api, .. } = e {
             api.prevent_close();
             let _ = main_handle.hide();
@@ -88,6 +91,9 @@ pub fn create_windows(app: &AppHandle, start_hidden: bool) -> tauri::Result<()> 
     // The picker hides itself when it loses focus.
     let app2 = app.clone();
     picker.on_window_event(move |e| {
+        if let WindowEvent::Focused(true) = e {
+            crate::session::check_idle(&app2);
+        }
         if let WindowEvent::Focused(false) = e {
             hide_picker(&app2);
         }
@@ -150,7 +156,7 @@ pub fn set_theme(app: &AppHandle, dark: bool) {
 }
 
 pub fn show_dashboard(app: &AppHandle) {
-    if crate::session::closing() {
+    if crate::session::blocked(app) {
         return;
     }
     if let Some(w) = app.get_webview_window(MAIN) {
@@ -217,7 +223,7 @@ pub fn toggle_picker(app: &AppHandle, mode: PickerMode, anchor: Option<Rect>) {
     };
     let state = app.state::<AppState>();
 
-    if crate::session::closing() {
+    if crate::session::blocked(app) {
         return;
     }
     if w.is_visible().unwrap_or(false) {

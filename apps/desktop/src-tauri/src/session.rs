@@ -1,15 +1,38 @@
 //! Opt-in, per-unlock guard. Re-enter through cold start so cached webviews,
 //! grants, open database handles and unwrapped keys leave the process.
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use tauri::{AppHandle, Manager};
+use crate::state::lock;
+use std::sync::Mutex;
+use tauri::{AppHandle, Manager, Wry, ipc::Invoke};
 
 const IDLE_MS: i64 = 5 * 60_000;
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-static LAST: AtomicI64 = AtomicI64::new(0);
-static CLOSING: AtomicBool = AtomicBool::new(false);
+enum Session {
+    Off,
+    Active(i64),
+    Closing,
+}
+static SESSION: Mutex<Session> = Mutex::new(Session::Off);
+
+impl Session {
+    // Return true only to the caller responsible for restarting.
+    fn expire(&mut self, now: i64, activity: bool) -> bool {
+        if let Self::Active(last) = self {
+            if due(now, *last) {
+                *self = Self::Closing;
+                return true;
+            }
+            if activity {
+                *last = now;
+            }
+        }
+        false
+    }
+}
 
 pub fn disable() {
-    ACTIVE.store(false, Ordering::SeqCst);
+    let mut session = lock(&SESSION);
+    if matches!(*session, Session::Active(_)) {
+        *session = Session::Off;
+    }
 }
 
 #[tauri::command]
@@ -25,23 +48,63 @@ pub fn private_session(app: AppHandle, enabled: Option<bool>) -> Result<bool, St
             {
                 return Err("Enable and unlock the passphrase first".into());
             }
-            LAST.store(clipd_core::now_millis(), Ordering::SeqCst);
         }
-        ACTIVE.store(on, Ordering::SeqCst);
+        let mut session = lock(&SESSION);
+        if !matches!(*session, Session::Closing) {
+            *session = if on {
+                Session::Active(clipd_core::now_millis())
+            } else {
+                Session::Off
+            };
+        }
     }
-    Ok(ACTIVE.load(Ordering::SeqCst))
+    Ok(matches!(*lock(&SESSION), Session::Active(_)))
 }
 
 #[tauri::command]
-pub fn session_activity() {
-    if ACTIVE.load(Ordering::SeqCst) {
-        LAST.store(clipd_core::now_millis(), Ordering::SeqCst);
-    }
+pub fn session_activity(app: AppHandle) {
+    check(&app, true);
 }
 
 pub fn check_idle(app: &AppHandle) {
-    if ACTIVE.load(Ordering::SeqCst) && due(clipd_core::now_millis(), LAST.load(Ordering::SeqCst)) {
-        conceal(app);
+    check(app, false);
+}
+
+fn check(app: &AppHandle, activity: bool) -> bool {
+    let mut session = lock(&SESSION);
+    let restart = session.expire(clipd_core::now_millis(), activity);
+    let blocked = matches!(*session, Session::Closing);
+    drop(session);
+    if restart {
+        restart_locked(app);
+    }
+    blocked
+}
+
+// Protocol workers do not control windows. Reject reads independently
+// of when the UI thread hides them and restarts.
+pub fn preview_allowed() -> bool {
+    match *lock(&SESSION) {
+        Session::Off => true,
+        Session::Closing => false,
+        Session::Active(last) => !due(clipd_core::now_millis(), last),
+    }
+}
+
+pub fn blocked(app: &AppHandle) -> bool {
+    check(app, false)
+}
+
+// The first command after wake can arrive before the maintenance tick.
+pub fn guarded(
+    dispatch: impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static,
+) -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if blocked(invoke.message.webview_ref().app_handle()) {
+            invoke.resolver.reject("Private session ended");
+            return true;
+        }
+        dispatch(invoke)
     }
 }
 
@@ -49,14 +112,18 @@ fn due(now: i64, last: i64) -> bool {
     now < last || now.saturating_sub(last) >= IDLE_MS
 }
 
-pub fn closing() -> bool {
-    CLOSING.load(Ordering::SeqCst)
+pub fn conceal(app: &AppHandle) {
+    {
+        let mut session = lock(&SESSION);
+        if !matches!(*session, Session::Active(_)) {
+            return;
+        }
+        *session = Session::Closing;
+    }
+    restart_locked(app);
 }
 
-pub fn conceal(app: &AppHandle) {
-    if !ACTIVE.swap(false, Ordering::SeqCst) || CLOSING.swap(true, Ordering::SeqCst) {
-        return;
-    }
+fn restart_locked(app: &AppHandle) {
     crate::assistants::end_session();
     for window in app.webview_windows().values() {
         let _ = window.hide();
@@ -84,4 +151,21 @@ fn timeout_also_handles_sleep_and_clock_rollback() {
             assert_eq!(due(now, last), !(0..i128::from(IDLE_MS)).contains(&elapsed));
         }
     }
+}
+
+#[test]
+fn first_input_after_sleep_cannot_renew_an_expired_session() {
+    for activity in [true, false] {
+        let mut session = Session::Active(10);
+        assert!(!session.expire(20, activity));
+        let last = if activity { 20 } else { 10 };
+        for now in [last - 1, last + IDLE_MS, last + 8 * 3_600_000] {
+            let mut expired = Session::Active(last);
+            assert!(expired.expire(now, activity));
+            assert!(!expired.expire(now + 1, true));
+            assert!(matches!(expired, Session::Closing));
+        }
+        assert!(matches!(session, Session::Active(t) if t == last));
+    }
+    assert!(!Session::Off.expire(i64::MAX, true));
 }

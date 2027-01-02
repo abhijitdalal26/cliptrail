@@ -226,11 +226,9 @@ const IMAGE_SCHEME = "clipimg";
 const FILE_SCHEME = "clipfile";
 
 let convertFileSrc: ((p: string, scheme: string) => string) | null = null;
-let convert: ((p: string) => string) | null = null;
 if (isTauri) {
   void import("@tauri-apps/api/core").then((m) => {
     convertFileSrc = m.convertFileSrc;
-    convert = (p) => m.convertFileSrc(p, IMAGE_SCHEME);
   });
 }
 
@@ -250,13 +248,9 @@ export function fileUrl(path: string): string {
 /** URL for a stored image or thumbnail path, or a mock data URL. */
 export function assetUrl(path: string | null | undefined): string | undefined {
   if (!path) return undefined;
-  if (path.startsWith("data:") || path.startsWith("http")) return path;
-  if (convert) return convert(path);
-  // Before the dynamic import settles; build the URL the way Tauri does.
-  const enc = encodeURIComponent(path);
-  return /Windows|Android/.test(navigator.userAgent)
-    ? `http://${IMAGE_SCHEME}.localhost/${enc}`
-    : `${IMAGE_SCHEME}://localhost/${enc}`;
+  if (!isTauri && path.startsWith("data:")) return path;
+  // Bypass older, cacheable WebView responses after an upgrade.
+  return schemeUrl(path, IMAGE_SCHEME) + "?v=2";
 }
 
 export function errorMessage(e: unknown): string {

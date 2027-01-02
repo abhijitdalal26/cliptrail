@@ -78,6 +78,9 @@ fn eligible_favorite(c: &ClipSummary) -> bool {
 /// Resolve the ID against the current unlocked store on every activation.
 /// A stale menu or shortcut can never fall through to a different pin.
 pub(crate) fn copy_favorite(app: &AppHandle, id: String) {
+    if crate::session::blocked(app) {
+        return;
+    }
     let core = app.state::<AppState>().core_arc();
     std::thread::spawn(move || {
         if let Ok(p) = core.pipeline()
@@ -99,6 +102,9 @@ pub(crate) fn copy_favorite(app: &AppHandle, id: String) {
 }
 
 fn on_menu(app: &AppHandle, event: MenuEvent) {
+    if crate::session::blocked(app) {
+        return;
+    }
     let id = event.id().as_ref();
     let state = app.state::<AppState>();
     let change_pause = |p| {

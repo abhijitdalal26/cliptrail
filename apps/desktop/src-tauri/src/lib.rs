@@ -188,7 +188,7 @@ pub fn run() {
             updater::spawn(handle.clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(session::guarded(tauri::generate_handler![
             ocr::search_image_text,
             ocr::cancel_image_search,
             commands::list_clips,
@@ -285,7 +285,7 @@ pub fn run() {
             updater::update_check,
             updater::update_pending,
             updater::update_install,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building ClipTrail")
         .run(|_app, _event| {
