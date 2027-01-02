@@ -1,14 +1,14 @@
 commit,area,regression,coverage,test_or_check,remaining_gap
 8bee010,CI,Stable clippy drift broke builds,build,cargo clippy,Toolchain compatibility is a build check
-73fcce5,sync,Fresh boot Instant subtraction panicked,gap,,Simulate uptime shorter than retry delay
+73fcce5,sync,Fresh boot Instant subtraction panicked,property,property_first_prune_is_independent_of_system_uptime,
 672b7e0,relay,Hub shutdown lost unforwarded edits,scenario,off_lan_sync_through_relay,Random shutdown points
 378415d,relay,Envelope signer check prevented impersonation,superseded,off_lan_sync_through_relay,010f1c0 permits authenticated hub forwarding
-378415d,relay,Failed apply advanced cursor and marked event seen,gap,,Inject failed apply and verify retry
-378415d,relay,Housekeeping failure blocked remaining relays and config publication,gap,,Inject failed relay and rotation alongside healthy relay
-378415d,relay,Failed remote purge reported local success,gap,,Force failed delete_space and check local state
+378415d,relay,Failed apply advanced cursor and marked event seen,property,property_failed_apply_is_retryable,
+378415d,relay,Housekeeping failure blocked remaining relays and config publication,property,property_partial_outage_preserves_housekeeping,
+378415d,relay,Failed remote purge reported local success,property,property_failed_purge_keeps_local_relay,
 378415d,MCP,Empty batch failed to return invalid request,property,property_empty_batch_and_notifications_are_distinct,
 378415d,MCP,Large unsigned limits wrapped before clamping,property,property_unsigned_limits_never_wrap,
-378415d,MCP,Missing files or unsynced images could replace clipboard with empty text,gap,,Observe writes with fake clipboard
+378415d,MCP,Missing files or unsynced images could replace clipboard with empty text,property,property_unavailable_media_never_writes_to_the_clipboard,
 010f1c0,relay,LAN-only events failed to reach relay through hub,scenario,off_lan_sync_through_relay,Generated forwarding schedules
 10cd54d,Android,Small targets and footer obscured last clip,platform,,Phone layout at multiple font sizes
 10cd54d,Android,Back dismissed more than the topmost layer,platform,,Generate navigation stacks on device
@@ -20,9 +20,9 @@ ab6b535,Linux,Watcher emitted every event in burst,platform,burst_of_writes_is_d
 ab6b535,Linux,Terminal paste omitted Shift,platform,paste_into_terminal_sends_ctrl_shift_v,Live X11
 ab6b535,sync,Loopback listener advertised unreachable LAN addresses,scenario,finds_a_hub_on_loopback,Check advertised pairing URI explicitly
 ab6b535,site,Python 3.10 f-string syntax error,build,site/build.py,Run under minimum Python
-8fc674f,images,Recopy after raising image cap skipped full image,scenario,oversized_image_keeps_thumbnail_only,Generate recopy and limit transitions
-8fc674f,images,Synced images ignored local cap,scenario,synced_image_over_cap_keeps_thumbnail_only,Generate image sizes
-8fc674f,relay,Unavailable or empty blob IDs advertised and oversized thumbnails dropped,gap,,Check emitted metadata across image caps
+8fc674f,images,Recopy after raising image cap skipped full image,property,property_recopy_restores_full_image_after_raising_cap,
+8fc674f,images,Synced images ignored local cap,property,property_synced_images_respect_encoded_size_boundary,
+8fc674f,relay,Unavailable or empty blob IDs advertised and oversized thumbnails dropped,property,property_blob_advertisement_tracks_available_images / property_thumbnail_budget_and_blob_names,
 6819527,macOS,Declared pasteboard types had no data,platform,text_write_watch_read,Live macOS
 6819527,macOS,Watcher missed a write immediately after spawn,platform,text_write_watch_read,Live macOS startup races
 6819527,MCP,Day counts dropped copies in current millisecond,scenario,stats_and_day_counts,Inject a deterministic clock
@@ -56,7 +56,7 @@ bed54d0,sync,Re-pairing replaced offline devices by name,superseded,same_name_pa
 8e6ee05,sync,Timestamp subtraction overflowed at signed extremes,property,property_clock_window_at_signed_extremes,
 185cd8d,sync,One address exhausted pairing quota,scenario,a_noisy_neighbour_cant_block_pairing,IPv6 prefix example in pairing_limits_ipv6_by_prefix
 185cd8d,sync,Staged uploads grew without bound,scenario,staged_uploads_are_bounded,Generate eviction schedules
-185cd8d,sync,Control streams accepted oversized frames,gap,,Check hub and relay frame boundaries
+185cd8d,sync,Control streams accepted oversized frames,property,property_control_stream_bounds_frames_and_reassembled_messages,
 185cd8d,desktop,Assistant paths split command arguments,scenario,cmd_line_quotes_every_word,Generated Windows path characters
 18b1c07,storage,Partial key migration could strand protected data,scenario,unlock_finishes_partial_key_migration,Fault injection at every write
 9dfe4b6,storage,Clear count omitted Trash or changed after review,scenario,clear_rechecks_the_exact_selection_and_scope,Check rollback via clear_failure_rolls_back_files_rows_and_events
@@ -78,25 +78,25 @@ c3cf6f4,desktop,Slow searches replaced newer results,property,history-properties
 409feff,desktop,Failed settings write diverged from runtime,scenario,failed_settings_write_is_retryable_and_pause_survives_restart,Concurrent writers
 409feff,storage,Restore failed to reach live and later peers,scenario,restore_reaches_live_offline_and_new_peers,Generated peer schedules
 dd83fbe,capture,Source and content could belong to different generations,property,property_only_confirmed_generations_are_returned,Native platform counters
-dd83fbe,privacy,Long or alternate content escaped disclosure checks,scenario,disclosure_scans_full_text_and_keeps_formatting_local,Generated sensitive offsets
+dd83fbe,privacy,Long or alternate content escaped disclosure checks,property,disclosure_scans_full_text_and_keeps_formatting_local,Other marker families
 dd83fbe,privacy,Transfer exposed paths and rich metadata,scenario,old_transfers_remove_private_paths_and_rich_data,Generate file sets
-dd83fbe,privacy,Receiver trusted legacy text classification,scenario,receiver_rechecks_legacy_text_and_ignores_rich_alternatives,Generated legacy payloads
-dd83fbe,storage,Repeat text retained stale HTML,scenario,latest_copy_replaces_or_clears_formatting_without_losing_favorite,Generate format transitions
+dd83fbe,privacy,Receiver trusted legacy text classification,property,receiver_rechecks_legacy_text_and_ignores_rich_alternatives,Mixed file and HTML legacy payloads
+dd83fbe,storage,Repeat text retained stale HTML,property,latest_copy_replaces_or_clears_formatting_without_losing_favorite,Concurrent writers
 dd83fbe,privacy,Private Windows and macOS writes recaptured,platform,private_replay_is_excluded_from_capture,Native clipboard sessions
 f141fff,privacy,Private Linux writes recaptured,platform,sensitive_writes_are_skipped_and_the_next_copy_is_visible,Native clipboard sessions
 f141fff,Windows,File snapshots admitted changed or unsafe files,scenario,copied_files_are_fetched_on_demand,Native filesystem races
-c12f965,privacy,Write-back echoes inflated copy history,scenario,replay_then_echo_then_external_copy,Generated write races
-c12f965,privacy,Assistant session continued after sleep or clock rollback,scenario,timeout_also_handles_sleep_and_clock_rollback,Generate session lifetimes
-5e6f19b,storage,File order collapsed into same identity,scenario,file_order_is_part_of_identity_and_inherits_legacy_privacy,Generated order in property_native_formats_preserve_unicode_and_order
+c12f965,privacy,Write-back echoes inflated copy history,property,replay_then_echo_then_external_copy,Generated write races
+c12f965,privacy,Assistant session continued after sleep or clock rollback,property,timeout_also_handles_sleep_and_clock_rollback,Suspend and resume on hardware
+5e6f19b,storage,File order collapsed into same identity,property,property_file_permutations_keep_legacy_privacy,Arbitrary permutations beyond rotations
 5e6f19b,phone,Unsafe destination strings could be actionable,property,history-properties.test.mjs / phone actions,Native intent dispatch
 5e6f19b,desktop,Desktop services failed to recover after wake,platform,,OS suspend and resume
 36bc4a1,desktop,Queue could advance without a completed paste,property,history-properties.test.mjs / queue and filing,
 36bc4a1,sync,Manual phone received unselected history,scenario,manual_phone_receives_only_explicit_sends,Generated mode switches
 36bc4a1,storage,Local deadline could extend sensitive lifetime,scenario,local_deadline_is_independent_of_pin_and_never_extends_sensitive_items,Generated deadline order
 71eb866,desktop,Favorite aliases survived masking or deletion,property,history-properties.test.mjs / only live unmasked,Epoch zero edge found during audit
-71eb866,storage,Inbox replay after dismissal or expiry,scenario,eviction_and_expiry_keep_replay_markers,Generated expiry and eviction
+71eb866,storage,Inbox replay after dismissal or expiry,property,eviction_and_expiry_keep_replay_markers,Replay beyond 1024 stored markers
 0515612,sync,Selected sends acknowledged before phone storage,property,property_only_live_selected_sends_can_be_confirmed_once,Phone persistence timing needs integration
 8134377,desktop,Bulk filing used stale or protected rows,property,history-properties.test.mjs / queue and filing,
 8134377,desktop,Unsupported formula or oversized UTF-8 tables offered native action,property,history-properties.test.mjs / table hints,Edge found during audit
-8134377,storage,Private drafts from expired or changed source,scenario,draft_refuses_stale_deleted_and_expired_sources,Generated source revisions
+8134377,storage,Private drafts from expired or changed source,property,property_drafts_require_exact_live_source_revision,Expiry covered by draft_refuses_stale_deleted_and_expired_sources
 82d764d,CLI,Passive capture bypassed desktop format exclusions,scenario,policy_refreshes_in_open_session,Generated format policies

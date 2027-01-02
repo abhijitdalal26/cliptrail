@@ -129,11 +129,15 @@ fn eviction_and_expiry_keep_replay_markers() -> Result<()> {
     let visible = s.inbox_items()?;
     assert_eq!(visible.len(), 32);
     assert!(!visible.iter().any(|(_, text)| text == "ordinary note 0"));
-    assert!(!s.receive_inbox("ordinary note 0", 1)?);
+    for i in 0..33 {
+        assert!(!s.receive_inbox(&format!("ordinary note {i}"), 1)?);
+    }
     s.conn()
         .execute("UPDATE inbox SET received=?1", [now_millis() - DAY])?;
     assert!(s.inbox_items()?.is_empty());
-    assert!(!s.receive_inbox("ordinary note 1", 1)?);
+    for i in 0..33 {
+        assert!(!s.receive_inbox(&format!("ordinary note {i}"), 1)?);
+    }
     assert!(s.receive_inbox("ordinary note 1", 2)?);
     assert_eq!(s.inbox_items()?.len(), 1);
     Ok(())

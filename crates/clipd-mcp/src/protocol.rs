@@ -233,6 +233,31 @@ mod tests {
     }
 
     #[test]
+    fn property_unavailable_media_never_writes_to_the_clipboard() {
+        let store = Store::open_in_memory().unwrap();
+        let id = seed(&store, "fixture", Kind::Text, false);
+        for kind in [Kind::Image, Kind::File, Kind::Sensitive, Kind::Text] {
+            for count in 0..=8 {
+                let mut clip = store.get(&id).unwrap().unwrap();
+                clip.summary.kind = kind;
+                clip.text = None;
+                clip.summary.files = (0..count)
+                    .map(|i| {
+                        std::env::temp_dir()
+                            .join(format!("ct-missing-{id}-{i}"))
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .collect();
+                assert!(
+                    crate::tools::write_stored(clip, |_| panic!("unexpected clipboard write"))
+                        .is_err()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn property_empty_batch_and_notifications_are_distinct() {
         let store = Store::open_in_memory().unwrap();
         let ctx = Ctx::store_only(&store);

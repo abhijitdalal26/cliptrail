@@ -965,6 +965,28 @@ mod tests {
     }
 
     #[test]
+    fn property_drafts_require_exact_live_source_revision() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        for i in 0..24 {
+            let original = format!("sample {i}");
+            let id = stored_id(p.ingest(text(&original)).unwrap());
+            let rev = p.store().get(&id).unwrap().unwrap().summary.last_seen_at;
+            let draft = format!("draft {i}");
+            let head = p.store().journal_head().unwrap();
+            for stale in [rev - 1, rev + 1, i64::MAX, i64::MIN] {
+                assert!(p.save_draft(&id, &original, stale, &draft).is_err());
+            }
+            assert!(p.save_draft(&id, "other", rev, &draft).is_err());
+            assert!(p.save_draft(&id, &original, rev, &draft).is_ok());
+            assert_eq!(p.store().journal_head().unwrap(), head);
+            assert!(p.store().is_device_only(&text_hash(&draft)).unwrap());
+            p.store().delete(&id).unwrap();
+            assert!(p.save_draft(&id, &original, rev, "after deletion").is_err());
+        }
+    }
+
+    #[test]
     fn draft_is_new_local_reclassified_and_preserves_deadline() {
         let dir = TempDir::new();
         let p = pipeline(&dir);
@@ -1130,7 +1152,7 @@ mod tests {
     fn disclosure_scans_full_text_and_keeps_formatting_local() {
         let dir = TempDir::new();
         let p = pipeline(&dir);
-        for offset in [0, 19_990, 24_000] {
+        for offset in [0, 1, 6_666, 6_667, 19_990, 19_999, 20_000, 20_001, 24_000] {
             let body = format!("{} -----BEGIN PRIVATE KEY-----", "界".repeat(offset));
             let id = stored_id(p.ingest(text(&body)).unwrap());
             assert!(p.store().get(&id).unwrap().unwrap().summary.masked);
@@ -1188,6 +1210,17 @@ mod tests {
         assert!(row.summary.pinned);
         assert_eq!(row.summary.alias.as_deref(), Some("saved"));
         assert_eq!((row.summary.copy_count, row.summary.last_seen_at), (3, 3));
+        for at in 4..68 {
+            let rich = format!("<b data-copy='{at}'>Same title</b>");
+            let expected = (at % 5 < 3).then_some(rich.as_str());
+            copy(at, expected);
+            let row = p.store().get(&id).unwrap().unwrap();
+            assert_eq!(row.html.as_deref(), expected);
+            assert_eq!(row.summary.last_seen_at, at);
+            assert_eq!(row.summary.copy_count, at);
+            assert!(row.summary.pinned);
+            assert_eq!(row.summary.alias.as_deref(), Some("saved"));
+        }
     }
 
     #[test]
@@ -1353,42 +1386,43 @@ mod tests {
     }
 
     #[test]
-    fn oversized_image_keeps_thumbnail_only() {
-        let dir = TempDir::new();
-        let mut cfg = PipelineConfig::with_defaults(dir.0.clone()).unwrap();
-        cfg.max_image_bytes = 1; // every PNG is over the cap
-        let p = Pipeline::open(cfg).unwrap();
-        let id = stored_id(p.ingest(image(40, 30, 1)).unwrap());
-        let clip = p.store().get(&id).unwrap().unwrap();
-        assert!(clip.image_path.is_none(), "full image dropped over the cap");
-        let thumb = clip.summary.thumb_path.clone().unwrap();
-        assert!(Path::new(&thumb).exists());
-        assert_eq!(fs::read_dir(dir.0.join("images")).unwrap().count(), 0);
-        // Re-copying still dedup-bumps without touching disk.
-        assert_eq!(
-            p.ingest(image(40, 30, 1)).unwrap(),
-            IngestOutcome::Bumped {
-                id: id.clone(),
-                kind: Kind::Image
-            }
-        );
+    fn property_recopy_restores_full_image_after_raising_cap() {
+        for (w, h) in [(1, 1), (40, 30), (17, 83), (256, 128)] {
+            let dir = TempDir::new();
+            let mut cfg = PipelineConfig::with_defaults(dir.0.clone()).unwrap();
+            cfg.max_image_bytes = 1; // every PNG is over the cap
+            let p = Pipeline::open(cfg).unwrap();
+            let id = stored_id(p.ingest(image(w, h, 1)).unwrap());
+            let clip = p.store().get(&id).unwrap().unwrap();
+            assert!(clip.image_path.is_none(), "full image dropped over the cap");
+            let thumb = clip.summary.thumb_path.clone().unwrap();
+            assert!(Path::new(&thumb).exists());
+            assert_eq!(fs::read_dir(dir.0.join("images")).unwrap().count(), 0);
+            // Re-copying still dedup-bumps without touching disk.
+            assert_eq!(
+                p.ingest(image(w, h, 1)).unwrap(),
+                IngestOutcome::Bumped {
+                    id: id.clone(),
+                    kind: Kind::Image
+                }
+            );
 
-        // Raising the cap and re-copying restores the full image.
-        let mut cfg2 = PipelineConfig::with_defaults(dir.0.clone()).unwrap();
-        cfg2.max_image_bytes = 8 * 1024 * 1024;
-        let p2 = Pipeline::open(cfg2).unwrap();
-        assert_eq!(
-            p2.ingest(image(40, 30, 1)).unwrap(),
-            IngestOutcome::Bumped {
-                id: id.clone(),
-                kind: Kind::Image
-            }
-        );
-        let clip = p2.store().get(&id).unwrap().unwrap();
-        let full = clip.image_path.expect("full image restored under new cap");
-        assert!(Path::new(&full).exists());
+            // Raising the cap and re-copying restores the full image.
+            let mut cfg2 = PipelineConfig::with_defaults(dir.0.clone()).unwrap();
+            cfg2.max_image_bytes = 8 * 1024 * 1024;
+            let p2 = Pipeline::open(cfg2).unwrap();
+            assert_eq!(
+                p2.ingest(image(w, h, 1)).unwrap(),
+                IngestOutcome::Bumped {
+                    id: id.clone(),
+                    kind: Kind::Image
+                }
+            );
+            let clip = p2.store().get(&id).unwrap().unwrap();
+            let full = clip.image_path.expect("full image restored under new cap");
+            assert!(Path::new(&full).exists());
+        }
     }
-
     #[test]
     fn clear_rechecks_the_exact_selection_and_scope() {
         for scope in [ClearScope::LocalOnly, ClearScope::AllDevices] {
@@ -1560,6 +1594,32 @@ mod tests {
             assert!(p.store().list(&ListQuery::default()).unwrap().is_empty());
             assert_eq!(fs::read_dir(dir.0.join("images")).unwrap().count(), 0);
             assert_eq!(fs::read_dir(dir.0.join("thumbs")).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn property_file_permutations_keep_legacy_privacy() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        let mut seen = std::collections::HashSet::new();
+        for n in 2..=7 {
+            let mut files: Vec<_> = (0..n).map(|i| format!("/home/example/{i}.txt")).collect();
+            let legacy = hash_parts(b"files", &[files.join("\0").as_bytes()]);
+            p.store().restrict_to_device(&legacy).unwrap();
+            for _ in 0..n {
+                files.rotate_left(1);
+                let id = stored_id(
+                    p.ingest(raw(RawContent::Files(files.clone()), None))
+                        .unwrap(),
+                );
+                assert!(seen.insert(id.clone()));
+                assert_eq!(p.store().get(&id).unwrap().unwrap().summary.files, files);
+                assert!(
+                    p.store()
+                        .is_device_only(&p.store().content_hash(&id).unwrap().unwrap())
+                        .unwrap()
+                );
+            }
         }
     }
 

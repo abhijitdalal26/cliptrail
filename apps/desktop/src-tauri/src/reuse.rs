@@ -151,4 +151,27 @@ fn replay_then_echo_then_external_copy() {
         Action::Capture
     );
     assert_eq!(check(&mut slot, &raw, true, now), Action::Capture);
+    for delay in [0, 1, 799, 800, 801, 1200] {
+        for fixed in [false, true] {
+            let mut slot = Some(Receipt {
+                id: "id".into(),
+                fingerprint: Fingerprint::text("a"),
+                at: now,
+                seen: false,
+            });
+            for attempt in 0..4 {
+                let expected = if delay > 800 {
+                    Action::Capture
+                } else if fixed || attempt > 0 {
+                    Action::Ignore
+                } else {
+                    Action::Bump("id".into())
+                };
+                assert_eq!(
+                    check(&mut slot, &raw, fixed, now + Duration::from_millis(delay)),
+                    expected
+                );
+            }
+        }
+    }
 }

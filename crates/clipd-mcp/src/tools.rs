@@ -173,6 +173,47 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
     }
 }
 
+pub(crate) fn write_stored(
+    clip: clipd_core::Clip,
+    write: impl FnOnce(WriteContent<'_>) -> Result<()>,
+) -> Result<()> {
+    if clip.summary.masked || clip.summary.kind == Kind::Sensitive {
+        bail!("refusing to copy a sensitive clip");
+    }
+    if clip.summary.kind == Kind::Image && clip.image_path.is_none() {
+        bail!("image file not synced to this device yet");
+    }
+    let local_files: Vec<String> = clip
+        .summary
+        .files
+        .iter()
+        .filter(|f| std::path::Path::new(f).exists())
+        .cloned()
+        .collect();
+    if let Some(path) = &clip.image_path {
+        let png = clipd_core::read_image(path)?;
+        write(WriteContent::ImagePng(&png))?;
+    } else if !clip.summary.files.is_empty() {
+        if local_files.is_empty() {
+            bail!("none of this clip's files exist on this device");
+        }
+        write(WriteContent::Files(&local_files))?;
+    } else {
+        if clip.summary.kind == Kind::File {
+            bail!("no files available");
+        }
+        let text = clip
+            .text
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("no text available"))?;
+        write(WriteContent::Text {
+            text: &text,
+            html: clip.html.as_deref(),
+        })?;
+    }
+    Ok(())
+}
+
 fn dispatch(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
     let store = ctx.store;
     match name {
@@ -234,34 +275,7 @@ fn dispatch(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
             let Some(clip) = store.get(&id)? else {
                 bail!("no clip with id {id}")
             };
-            if clip.summary.masked {
-                bail!("refusing to copy a sensitive clip");
-            }
-            if clip.summary.kind == Kind::Image && clip.image_path.is_none() {
-                bail!("image file not synced to this device yet");
-            }
-            let local_files: Vec<String> = clip
-                .summary
-                .files
-                .iter()
-                .filter(|f| std::path::Path::new(f).exists())
-                .cloned()
-                .collect();
-            if let Some(path) = &clip.image_path {
-                let png = clipd_core::read_image(path)?;
-                clipd_capture::write_clip(WriteContent::ImagePng(&png))?;
-            } else if !clip.summary.files.is_empty() {
-                if local_files.is_empty() {
-                    bail!("none of this clip's files exist on this device");
-                }
-                clipd_capture::write_clip(WriteContent::Files(&local_files))?;
-            } else {
-                let text = clip.text.unwrap_or_default();
-                clipd_capture::write_clip(WriteContent::Text {
-                    text: &text,
-                    html: clip.html.as_deref(),
-                })?;
-            }
+            write_stored(clip, clipd_capture::write_clip)?;
             let mut out = json!({ "id": id, "copied": true });
             if cfg!(target_os = "linux") {
                 // X11 selections are served by the owning process: once this

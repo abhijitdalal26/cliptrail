@@ -831,11 +831,13 @@ mod tests {
     fn receiver_rechecks_legacy_text_and_ignores_rich_alternatives() {
         let dir = TempDir::new();
         let p = pipeline(&dir);
-        let body = format!("{} AKIAIOSFODNN7EXAMPLE", "x".repeat(22_000));
-        assert!(matches!(
-            p.ingest_synced(remote(1, &body, 1)).unwrap(),
-            IngestOutcome::Skipped { .. }
-        ));
+        for offset in [0, 1, 19_999, 20_000, 20_001, 22_000] {
+            let body = format!("{} AKIAIOSFODNN7EXAMPLE", "x".repeat(offset));
+            assert!(matches!(
+                p.ingest_synced(remote(1, &body, 1)).unwrap(),
+                IngestOutcome::Skipped { .. }
+            ));
+        }
         let mut ordinary = remote(2, "safe title", 2);
         ordinary.html = Some("<b>AKIAIOSFODNN7EXAMPLE</b>".into());
         let IngestOutcome::Stored { id, .. } = p.ingest_synced(ordinary).unwrap() else {
@@ -960,32 +962,40 @@ mod tests {
     }
 
     #[test]
-    fn synced_image_over_cap_keeps_thumbnail_only() {
-        let dir = TempDir::new();
-        let mut cfg = PipelineConfig::with_defaults(dir.0.clone()).unwrap();
-        cfg.max_image_bytes = 1; // every PNG is over the cap
-        let p = Pipeline::open(cfg).unwrap();
-        let img = image::RgbaImage::from_fn(64, 32, |x, y| image::Rgba([x as u8, y as u8, 9, 255]));
-        let mut png = Vec::new();
-        image::DynamicImage::ImageRgba8(img)
-            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
-            .unwrap();
-        let mut c = remote(5, "", 10);
-        c.kind = Kind::Image;
-        c.text = None;
-        c.image = Some(SyncedImage {
-            width: 64,
-            height: 32,
-            thumb_png: None,
-        });
-        let IngestOutcome::Stored { id, .. } = p.ingest_synced(c).unwrap() else {
-            panic!()
-        };
-        p.attach_synced_image(&id, &png).unwrap();
-        let clip = p.store().get(&id).unwrap().unwrap();
-        assert!(clip.image_path.is_none(), "over-cap synced image dropped");
-        let thumb = clip.summary.thumb_path.unwrap();
-        assert!(Path::new(&thumb).exists(), "thumbnail built instead");
-        assert_eq!(fs::read_dir(dir.0.join("images")).unwrap().count(), 0);
+    fn property_synced_images_respect_encoded_size_boundary() {
+        for (w, h) in [(1, 1), (64, 32), (19, 81)] {
+            let img =
+                image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([x as u8, y as u8, 9, 255]));
+            let mut png = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+                .unwrap();
+            for cap in [1, png.len() - 1, png.len(), png.len() + 1] {
+                let dir = TempDir::new();
+                let mut cfg = PipelineConfig::with_defaults(dir.0.clone()).unwrap();
+                cfg.max_image_bytes = cap;
+                let p = Pipeline::open(cfg).unwrap();
+                let mut c = remote(5, "", 10);
+                c.kind = Kind::Image;
+                c.text = None;
+                c.image = Some(SyncedImage {
+                    width: w,
+                    height: h,
+                    thumb_png: None,
+                });
+                let IngestOutcome::Stored { id, .. } = p.ingest_synced(c).unwrap() else {
+                    panic!()
+                };
+                p.attach_synced_image(&id, &png).unwrap();
+                let clip = p.store().get(&id).unwrap().unwrap();
+                assert_eq!(clip.image_path.is_some(), cap >= png.len());
+                let thumb = clip.summary.thumb_path.unwrap();
+                assert!(Path::new(&thumb).exists(), "thumbnail built instead");
+                assert_eq!(
+                    fs::read_dir(dir.0.join("images")).unwrap().count(),
+                    usize::from(cap >= png.len())
+                );
+            }
+        }
     }
 }

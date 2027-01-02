@@ -69,4 +69,19 @@ fn timeout_also_handles_sleep_and_clock_rollback() {
     assert!(!due(IDLE_MS, 1));
     assert!(due(IDLE_MS + 1, 1));
     assert!(due(0, 1));
+    for last in [i64::MIN, -1, 0, 1, i64::MAX - IDLE_MS, i64::MAX] {
+        for now in [
+            i64::MIN,
+            -1,
+            0,
+            i64::MAX,
+            last,
+            last.saturating_sub(1),
+            last.saturating_add(IDLE_MS - 1),
+            last.saturating_add(IDLE_MS),
+        ] {
+            let elapsed = i128::from(now) - i128::from(last);
+            assert_eq!(due(now, last), !(0..i128::from(IDLE_MS)).contains(&elapsed));
+        }
+    }
 }
