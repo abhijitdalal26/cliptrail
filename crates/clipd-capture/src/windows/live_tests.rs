@@ -252,6 +252,14 @@ fn excluded_formats_are_skipped() {
             "{name}: excluded clip was reported"
         );
     }
+    // An announced permission has to opt in explicitly. Unknown values are
+    // never positive permission, including on the synchronous assistant path.
+    for fmt in [f.can_include_in_history, f.can_upload_to_cloud] {
+        for value in [2, u32::MAX] {
+            write_with(&unique("unknown"), Some((fmt, value)));
+            assert!(read_current().unwrap().is_none());
+        }
+    }
     // DWORD 1 means "allowed": must be captured.
     let ok = unique("allowed");
     write_with(&ok, Some((f.can_include_in_history, 1)));

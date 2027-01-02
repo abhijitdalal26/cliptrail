@@ -438,6 +438,96 @@ mod tests {
     use super::*;
 
     #[test]
+    fn offline_history_reopens_with_source_and_privacy_intact() {
+        use clipd_core::{IngestOutcome, ListQuery, RawClip, RawContent, dbkey};
+        let dir = std::env::temp_dir().join(format!(
+            "ct-offline-{}-{}",
+            std::process::id(),
+            clipd_core::now_millis()
+        ));
+        let keys = Arc::new(clipd_sync::MemoryKeyStore::default());
+        let samples = [
+            (
+                "chrome.exe",
+                "https://example.org/synthetic",
+                Some("<a>synthetic</a>"),
+            ),
+            ("Code.exe", "fn synthetic() { println!(\"hello\"); }", None),
+            ("WindowsTerminal.exe", "cargo test --locked", None),
+            (
+                "EXCEL.EXE",
+                "City\tTotal\r\nPune\t12",
+                Some("<table><tr><td>City</td></tr></table>"),
+            ),
+            ("WINWORD.EXE", "अक्षर 📝", Some("<b>अक्षर 📝</b>")),
+        ];
+        let mut ids = Vec::new();
+        {
+            let core = Core::new(dir.clone(), Some(keys.clone()));
+            core.init();
+            let pipeline = core.pipeline().unwrap();
+            let capture = |app: &str, text: &str, html: Option<&str>| {
+                pipeline
+                    .ingest(RawClip {
+                        source_app: Some(app.to_owned()),
+                        source_url: None,
+                        captured_at: clipd_core::now_millis(),
+                        content: RawContent::Text {
+                            text: text.to_owned(),
+                            html: html.map(str::to_owned),
+                        },
+                    })
+                    .unwrap()
+            };
+            for (app, body, rich) in samples {
+                let IngestOutcome::Stored { id, .. } = capture(app, body, rich) else {
+                    panic!("ordinary sample skipped")
+                };
+                ids.push(id);
+            }
+            assert!(matches!(
+                capture("bitwarden.exe", "excluded sample", None),
+                IngestOutcome::Skipped { .. }
+            ));
+            let IngestOutcome::Stored { id, .. } = capture("chrome.exe", "123456", None) else {
+                panic!("OTP not classified")
+            };
+            assert!(pipeline.store().get(&id).unwrap().unwrap().summary.masked);
+            core.set_pause(Pause::Indefinite).unwrap();
+        }
+        assert_eq!(
+            dbkey::db_file_state(&dir.join("clips.db")).unwrap(),
+            dbkey::DbFile::Encrypted
+        );
+        {
+            let core = Core::new(dir.clone(), Some(keys));
+            core.init();
+            assert!(core.is_paused());
+            let pipeline = core.pipeline().unwrap();
+            let store = pipeline.store();
+            for (id, (app, body, rich)) in ids.iter().zip(samples) {
+                let row = store.get(id).unwrap().unwrap();
+                assert_eq!(row.summary.source_app.as_deref(), Some(app));
+                assert_eq!(row.text.as_deref(), Some(body));
+                assert_eq!(row.html.as_deref(), rich);
+            }
+            assert_eq!(store.stats().unwrap().total, 6);
+            for term in ["123456", "excluded sample"] {
+                assert!(
+                    store
+                        .list(&ListQuery {
+                            search: Some(term.into()),
+                            ..Default::default()
+                        })
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn failed_settings_write_is_retryable_and_pause_survives_restart() {
         let dir = std::env::temp_dir().join(format!("ct-pause-{}", std::process::id()));
         let core = Core::new(dir.clone(), None);

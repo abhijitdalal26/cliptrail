@@ -61,7 +61,13 @@ fn run(on_clip: Box<dyn Fn(RawClip) + Send>, ready: crate::lifecycle::Ready<isiz
         }
     };
     unsafe {
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*state as *const State as isize);
+        let address = &*state as *const State as isize;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, address);
+        if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != address {
+            DestroyWindow(hwnd);
+            let _ = ready.send(Err("Could not initialize clipboard watcher window".into()));
+            return;
+        }
         if AddClipboardFormatListener(hwnd) == 0 {
             let err = GetLastError();
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -78,6 +84,17 @@ fn run(on_clip: Box<dyn Fn(RawClip) + Send>, ready: crate::lifecycle::Ready<isiz
     drop(state);
 }
 
+fn schedule(hwnd: HWND, delay: u32) {
+    // A thread pumping messages without a functioning timer appears healthy
+    // but never delivers a clip. Exit so the desktop can replace this worker.
+    unsafe {
+        if SetTimer(hwnd, TIMER_ID, delay, None) == 0 {
+            tracing::warn!("clipboard timer unavailable; stopping watcher");
+            DestroyWindow(hwnd);
+        }
+    }
+}
+
 pub(super) unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -90,7 +107,7 @@ pub(super) unsafe extern "system" fn wnd_proc(
             WM_CLIPBOARDUPDATE if !state.is_null() => {
                 let state = &*state;
                 state.reopens.set(0);
-                SetTimer(hwnd, TIMER_ID, DEBOUNCE_MS, None);
+                schedule(hwnd, DEBOUNCE_MS);
                 0
             }
             WM_TIMER if wparam == TIMER_ID && !state.is_null() => {
@@ -133,7 +150,7 @@ fn handle_update(hwnd: HWND, state: &State) {
             let tries = state.reopens.get();
             if tries < MAX_REOPENS {
                 state.reopens.set(tries + 1);
-                unsafe { SetTimer(hwnd, TIMER_ID, REOPEN_DELAY_MS, None) };
+                schedule(hwnd, REOPEN_DELAY_MS);
                 tracing::debug!(error = %e, tries, "clipboard busy; will retry");
             } else {
                 tracing::debug!(error = %e, "giving up on clipboard change");

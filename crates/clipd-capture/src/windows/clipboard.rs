@@ -82,8 +82,20 @@ pub(super) fn format_bytes(fmt: u32) -> Option<Vec<u8>> {
 }
 
 fn format_dword(fmt: u32) -> Option<u32> {
-    let b = format_bytes(fmt)?;
-    Some(u32::from_le_bytes(b.get(..4)?.try_into().ok()?))
+    // The clipboard is open. Even a large allocation only needs a DWORD read.
+    unsafe {
+        let handle = GetClipboardData(fmt);
+        if handle.is_null() || GlobalSize(handle) < size_of::<u32>() {
+            return None;
+        }
+        let ptr = GlobalLock(handle);
+        if ptr.is_null() {
+            return None;
+        }
+        let value = ptr.cast::<u32>().read_unaligned();
+        GlobalUnlock(handle);
+        Some(u32::from_le(value))
+    }
 }
 
 /// True if the content producer asked not to be recorded (password managers,
@@ -91,16 +103,26 @@ fn format_dword(fmt: u32) -> Option<u32> {
 /// must be open.
 fn is_excluded() -> bool {
     let f = formats();
-    unsafe {
-        if IsClipboardFormatAvailable(f.exclude_from_monitor) != 0
-            || IsClipboardFormatAvailable(f.viewer_ignore) != 0
-        {
-            return true;
-        }
-    }
-    [f.can_include_in_history, f.can_upload_to_cloud]
-        .into_iter()
-        .any(|fmt| format_dword(fmt) == Some(0))
+    producer_excludes(
+        [f.exclude_from_monitor, f.viewer_ignore],
+        [f.can_include_in_history, f.can_upload_to_cloud],
+        |fmt| unsafe { IsClipboardFormatAvailable(fmt) != 0 },
+        format_dword,
+    )
+}
+
+fn producer_excludes(
+    markers: [u32; 2],
+    permissions: [u32; 2],
+    available: impl Fn(u32) -> bool,
+    read: impl Fn(u32) -> Option<u32>,
+) -> bool {
+    // Zero signals format registration failure. An advertised but unreadable
+    // permission must never be mistaken for an absent one.
+    markers.into_iter().any(|id| id == 0 || available(id))
+        || permissions
+            .into_iter()
+            .any(|id| id == 0 || (available(id) && read(id) != Some(1)))
 }
 
 fn read_files() -> Option<Vec<String>> {
@@ -165,7 +187,7 @@ fn read_image() -> Option<RawContent> {
                     rgba: rgba.into_raw(),
                 });
             }
-            Err(e) => tracing::debug!(error = %e, "PNG clipboard format undecodable"),
+            Err(_) => tracing::debug!("PNG clipboard format undecodable"),
         }
     }
     for (fmt, name) in [(CF_DIBV5, "CF_DIBV5"), (CF_DIB, "CF_DIB")] {
@@ -181,7 +203,7 @@ fn read_image() -> Option<RawContent> {
                     rgba,
                 });
             }
-            Err(e) => tracing::debug!(format = name, error = %e, "DIB undecodable"),
+            Err(_) => tracing::debug!(format = name, "DIB undecodable"),
         }
     }
     None
@@ -279,6 +301,15 @@ fn utf16_nul_bytes(s: &str) -> Vec<u8> {
 
 pub fn write_sensitive_text(text: &str) -> Result<()> {
     let f = formats();
+    if [
+        f.exclude_from_monitor,
+        f.can_include_in_history,
+        f.can_upload_to_cloud,
+    ]
+    .contains(&0)
+    {
+        bail!("Could not register privacy formats for private write");
+    }
     let generation = {
         let _open = OpenClipboardGuard::open(owner_window()?)?;
         unsafe {
@@ -365,7 +396,42 @@ pub fn write_clip(content: WriteContent<'_>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_helper_process;
+    use super::{is_helper_process, producer_excludes};
+
+    #[test]
+    fn property_capture_requires_every_advertised_permission() {
+        let states = [None, Some(0), Some(1), Some(2), Some(u32::MAX)];
+        for mask in 0u32..16 {
+            for history in states {
+                for cloud in states {
+                    let blocked = producer_excludes(
+                        [1, 2],
+                        [3, 4],
+                        |id| mask & (1 << (id - 1)) != 0,
+                        |id| match id {
+                            3 if mask & 4 != 0 => history,
+                            4 if mask & 8 != 0 => cloud,
+                            _ => panic!("must not read an absent flag or presence marker"),
+                        },
+                    );
+                    let allowed = mask & 3 == 0
+                        && (mask & 4 == 0 || history == Some(1))
+                        && (mask & 8 == 0 || cloud == Some(1));
+                    assert_eq!(blocked, !allowed);
+                }
+            }
+        }
+        for i in 0..4 {
+            let mut ids = [1, 2, 3, 4];
+            ids[i] = 0;
+            assert!(producer_excludes(
+                [ids[0], ids[1]],
+                [ids[2], ids[3]],
+                |_| false,
+                |_| unreachable!()
+            ));
+        }
+    }
 
     #[test]
     fn webview2_is_a_helper_and_real_apps_are_not() {

@@ -434,9 +434,9 @@ impl Pipeline {
         let class = classify_text(&text);
         let sensitive = class.kind == Kind::Sensitive;
         // Never keep a rich copy of a secret; drop oversized/blank HTML too.
-        let html = html.filter(|h| {
+        let html = crate::classify::safe_html(html.filter(|h| {
             !sensitive && h.len() <= self.config.max_text_bytes && !h.trim().is_empty()
-        });
+        }));
         let clip = NewClip {
             id: Ulid::generate().to_string(),
             content_hash,
@@ -1178,6 +1178,45 @@ mod tests {
                 .html
                 .is_none()
         );
+    }
+
+    #[test]
+    fn rich_secrets_never_follow_safe_plain_text() {
+        let dir = TempDir::new();
+        let p = pipeline(&dir);
+        for offset in [0, 20_001] {
+            let text = format!("safe label {offset}");
+            let html = format!(
+                "<div>{}<a data-token='AKIAIOSFODNN7EXAMPLE'>ok</a></div>",
+                "x".repeat(offset)
+            );
+            let id = stored_id(
+                p.ingest(raw(
+                    RawContent::Text {
+                        text: text.clone(),
+                        html: Some(html.clone()),
+                    },
+                    None,
+                ))
+                .unwrap(),
+            );
+            let db = p.store();
+            assert!(
+                db.conn()
+                    .query_row("SELECT html IS NULL FROM clips WHERE id=?1", [&id], |row| {
+                        row.get::<_, bool>(0)
+                    })
+                    .unwrap()
+            );
+            db.conn()
+                .execute("UPDATE clips SET html=?1 WHERE id=?2", [&html, &id])
+                .unwrap();
+            let local = db.get(&id).unwrap().unwrap();
+            assert_eq!(local.text.as_deref(), Some(text.as_str()));
+            assert!(local.html.is_none());
+            p.trash(&id).unwrap();
+            assert!(db.get_trashed(&id).unwrap().unwrap().html.is_none());
+        }
     }
 
     #[test]

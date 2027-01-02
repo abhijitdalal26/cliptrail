@@ -101,6 +101,12 @@ regex!(CARD, r"^\d(?:[ -]?\d){12,18}$");
 // counts or issue numbers than one-time codes.
 regex!(OTP, r"^(?:\d{6,8}|\d{3}[ -]\d{3})$");
 
+/// An alternate clipboard format may contain credentials that are absent
+/// from its plain-text label. Check before saving and on legacy reads.
+pub(crate) fn safe_html(html: Option<String>) -> Option<String> {
+    html.filter(|h| sensitive(h.trim()).is_none())
+}
+
 fn sensitive(t: &str) -> Option<&'static str> {
     if PRIVATE_KEY.is_match(t) {
         return Some("private-key");

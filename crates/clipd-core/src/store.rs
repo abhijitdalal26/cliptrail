@@ -977,7 +977,7 @@ impl Store {
                 Ok(Clip {
                     summary: local_summary(r)?,
                     text: r.get(SUMMARY_COL_COUNT + 1)?,
-                    html: r.get(SUMMARY_COL_COUNT + 2)?,
+                    html: crate::classify::safe_html(r.get(SUMMARY_COL_COUNT + 2)?),
                     image_path: r.get(SUMMARY_COL_COUNT + 3)?,
                 })
             })

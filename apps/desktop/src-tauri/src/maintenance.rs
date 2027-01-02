@@ -64,17 +64,19 @@ pub fn spawn(app: AppHandle) {
                 {
                     crate::session::check_idle(&app);
                     let now = std::time::SystemTime::now();
-                    if delayed(last_tick, now) {
-                        // Reuse the existing maintenance tick. Do not disturb a healthy watcher.
-                        if app.state::<AppState>().pipeline().is_ok() {
-                            crate::start_watcher(&app);
-                            if app.state::<AppState>().settings().sync_enabled {
-                                let handle = app.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    let _ = crate::sync::sync_reconnect(handle).await;
-                                });
-                            }
+                    let resumed = delayed(last_tick, now);
+                    // A Win32 listener can exit between wake events. start_watcher
+                    // serializes restarts and leaves a running thread untouched.
+                    if (cfg!(windows) || resumed) && app.state::<AppState>().pipeline().is_ok() {
+                        crate::start_watcher(&app);
+                        if resumed && app.state::<AppState>().settings().sync_enabled {
+                            let handle = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = crate::sync::sync_reconnect(handle).await;
+                            });
                         }
+                    }
+                    if resumed {
                         tick = 0;
                     }
                     last_tick = now;
