@@ -177,6 +177,9 @@ mod tests {
     }
 
     fn seed_with_id(store: &Store, id: &str, text: &str, kind: Kind, masked: bool) -> String {
+        seed_at(store, id, text, kind, masked, now_millis())
+    }
+    fn seed_at(store: &Store, id: &str, text: &str, kind: Kind, masked: bool, at: i64) -> String {
         let id = id.to_string();
         store
             .upsert(NewClip {
@@ -195,7 +198,7 @@ mod tests {
                 line_count: text.lines().count() as i64,
                 source_app: Some("chrome.exe".into()),
                 device_id: "dev1".into(),
-                created_at: now_millis(),
+                created_at: at,
                 masked,
                 expires_at: None,
             })
@@ -379,6 +382,27 @@ mod tests {
         assert_eq!(out["pinned"], true);
         let hits = call(&store, "search_clips", json!({"pinned_only": true}));
         assert_eq!(hits.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn property_day_window_includes_both_endpoints() {
+        for now in [1_700_000_000_000i64, 1_700_000_000_999, 1_710_028_800_000] {
+            for days in [1, 7, 30, 365] {
+                let store = Store::open_in_memory().unwrap();
+                let start = now - i64::from(days) * 86_400_000;
+                for at in [start - 1, start, start + 1, now - 1, now, now + 1] {
+                    seed_at(&store, &at.to_string(), "fixture", Kind::Text, false, at);
+                }
+                let result = crate::tools::recent_days(&store, days, now).unwrap();
+                let count: i64 = result
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row["count"].as_i64().unwrap())
+                    .sum();
+                assert_eq!(count, 4);
+            }
+        }
     }
 
     #[test]

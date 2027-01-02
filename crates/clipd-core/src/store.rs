@@ -79,6 +79,24 @@ pub const PREVIEW_CHARS: usize = 400;
 pub const DEFAULT_LIST_LIMIT: u32 = 100;
 pub const MAX_LIST_LIMIT: u32 = 1000;
 
+// Keep the on-disk view readable by older clients. Store connections shadow
+// it with the same predicate using Rust's clock, including sub-tick deadlines
+// that SQLite's Windows clock can miss. Evaluate the clock once per statement.
+macro_rules! visible_rows {
+    ($prefix:literal,$now:literal) => {
+        concat!(
+            $prefix,
+            " visible_clips AS SELECT * FROM clips WHERE pk NOT IN (
+       SELECT pk FROM clips WHERE expires_at IS NOT NULL
+       AND (masked=1 OR content_hash IN (SELECT content_hash FROM device_only))
+       AND expires_at <= ",
+            $now,
+            "
+     );"
+        )
+    };
+}
+
 /// Ordered schema migrations; entry `i` upgrades `user_version` i → i+1.
 const MIGRATIONS: &[&str] = &[
     SCHEMA_V1,
@@ -101,12 +119,7 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX IF NOT EXISTS copy_dates_time ON copy_dates(copied_at,clip_pk);
      CREATE TRIGGER IF NOT EXISTS forget_copy_dates AFTER UPDATE OF masked ON clips
        WHEN new.masked=1 BEGIN DELETE FROM copy_dates WHERE clip_pk=new.pk; END;",
-    "DROP VIEW visible_clips;
-     CREATE VIEW visible_clips AS SELECT * FROM clips WHERE pk NOT IN (
-       SELECT pk FROM clips WHERE expires_at IS NOT NULL
-       AND (masked=1 OR content_hash IN (SELECT content_hash FROM device_only))
-       AND expires_at <= CAST(unixepoch('subsec') * 1000 AS INTEGER)
-     );",
+    visible_rows!("DROP VIEW main.visible_clips; CREATE VIEW", "CAST(unixepoch('subsec') * 1000 AS INTEGER)"),
     "CREATE TABLE IF NOT EXISTS inbox_settings(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL);
      CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,hash BLOB UNIQUE NOT NULL, body TEXT,revision INTEGER NOT NULL,received INTEGER NOT NULL);
      CREATE INDEX IF NOT EXISTS inbox_age ON inbox(received);",
@@ -380,6 +393,13 @@ impl Store {
         migrate(&conn)?;
         use rusqlite::functions::FunctionFlags;
         conn.create_scalar_function(
+            "ct_now_ms",
+            0,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS,
+            |_| Ok(crate::now_millis()),
+        )?;
+        conn.execute_batch(visible_rows!("CREATE TEMP VIEW", "(SELECT ct_now_ms())"))?;
+        conn.create_scalar_function(
             "ct_contains",
             2,
             FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
@@ -546,7 +566,7 @@ impl Store {
             Ok(db.execute(
                 "UPDATE clips SET last_seen_at=max(last_seen_at,?2), copy_count=copy_count+1
              WHERE id=?1 AND masked=0 AND kind!='sensitive'
-             AND (expires_at IS NULL OR expires_at>unixepoch('subsec')*1000)",
+             AND (expires_at IS NULL OR expires_at>(SELECT ct_now_ms()))",
                 params![id, at],
             )? == 1)
         })
@@ -1037,6 +1057,15 @@ impl Store {
         let tx = db.transaction()?;
         // total_changes observes writes by this handle, data_version observes
         // commits by other handles. Both are scoped to a single SQLite connection.
+        // A grant can expire without a write. Never reuse unscoped aggregates
+        // or cache an answer on the assistant's restricted connection.
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name='assistant_scope')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Self::compute_stats(&tx);
+        }
         let local = tx.total_changes();
         let external: i64 = tx.query_row("PRAGMA data_version", [], |r| r.get(0))?;
         let now = crate::now_millis();
@@ -1092,7 +1121,7 @@ impl Store {
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let trashed = conn.query_row("SELECT count(*) FROM trash WHERE expires_at IS NULL OR expires_at>unixepoch('subsec')*1000", [], |r| r.get(0))?;
+        let trashed = conn.query_row("SELECT count(*) FROM trash WHERE expires_at IS NULL OR expires_at>(SELECT ct_now_ms())", [], |r| r.get(0))?;
         let by_device = conn
             .prepare(
                 "SELECT device_id, count(*) AS n FROM visible_clips GROUP BY device_id ORDER BY n DESC, device_id",
@@ -1565,6 +1594,21 @@ mod tests {
         assert_eq!(row.summary.last_seen_at, 30);
         assert_eq!(s.copy_dates("item").unwrap(), [12]);
         assert_eq!(s.journal_head().unwrap(), head);
+        let mut latest = 30;
+        for (index, at) in [0, 30, 31, 12, 99, i64::MAX, i64::MIN]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(s.note_reuse("item", at).unwrap());
+            let row = s.get("item").unwrap().unwrap();
+            latest = latest.max(at);
+            assert_eq!(row.summary.last_seen_at, latest);
+            assert_eq!(row.summary.copy_count, index as i64 + 3);
+            assert_eq!(row.summary.source_app.as_deref(), Some("notepad.exe"));
+            assert_eq!(row.html.as_deref(), Some("<b>sample</b>"));
+            assert_eq!(s.copy_dates("item").unwrap(), [12]);
+            assert_eq!(s.journal_head().unwrap(), head);
+        }
         s.delete("item").unwrap();
         assert!(!s.note_reuse("item", 40).unwrap());
     }
@@ -2138,6 +2182,17 @@ mod tests {
         ).unwrap();
         drop(conn);
         assert!(store.set_collection("folder", Some("test")).is_err());
+        for deadline in [i64::MIN, now - 1, now, now + 60_000, i64::MAX] {
+            store
+                .conn()
+                .execute("UPDATE clips SET expires_at=?1", [deadline])
+                .unwrap();
+            let visible = deadline > now;
+            for id in ["plain", "pin", "folder"] {
+                assert_eq!(store.get(id).unwrap().is_some(), visible);
+            }
+            assert_eq!(store.stats().unwrap().total, if visible { 3 } else { 0 });
+        }
         store
             .conn()
             .execute(
@@ -2470,10 +2525,25 @@ mod tests {
         secret.expires_at = Some(now + 5000);
         s.restrict_to_device(&secret.content_hash).unwrap();
         s.upsert(secret).unwrap();
-        assert!(
-            s.set_local_deadline("secret", now, Some(now + 60000))
-                .is_err()
-        );
+        for deadline in [
+            None,
+            Some(now - 1),
+            Some(now + 1000),
+            Some(now + 5000),
+            Some(now + 60000),
+            Some(i64::MAX),
+        ] {
+            for seen in [now - 1, now, now + 1] {
+                assert!(s.set_local_deadline("secret", seen, deadline).is_err());
+            }
+        }
+        let expires: i64 = s
+            .conn()
+            .query_row("SELECT expires_at FROM clips WHERE id='secret'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(expires, now + 5000);
     }
 
     #[test]
@@ -2512,6 +2582,41 @@ mod tests {
             store.get("s").unwrap().unwrap().summary.expires_at,
             Some(now + 60_000)
         );
+    }
+
+    #[test]
+    fn property_scoped_stats_follow_grant_and_clock() -> Result<()> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicI64, Ordering},
+        };
+        let s = Store::open_in_memory()?;
+        let clock = Arc::new(AtomicI64::new(100));
+        let current = clock.clone();
+        s.conn().create_scalar_function(
+            "ct_now_ms",
+            0,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            move |_| Ok(current.load(Ordering::Relaxed)),
+        )?;
+        s.conn().execute_batch("INSERT INTO collections(id,name,position,created_at,updated_at) VALUES('test','test',1,1,1);")?;
+        s.upsert(text_clip("a", "ordinary", 1))?;
+        s.upsert(text_clip("b", "unrelated", 2))?;
+        s.set_collection("a", Some("test"))?;
+        assert_eq!(s.stats()?.total, 2);
+        s.restrict_assistant_connection()?;
+        assert_eq!(s.stats()?.total, 0);
+        for deadline in [101, 201, 301] {
+            clock.store(deadline - 1, Ordering::Relaxed);
+            assert!(s.assistant_scope("test", deadline)?);
+            for now in [deadline - 1, deadline, deadline + 1] {
+                clock.store(now, Ordering::Relaxed);
+                assert_eq!(s.stats()?.total, i64::from(now < deadline));
+                assert_eq!(s.get("a")?.is_some(), now < deadline);
+                assert!(s.get("b")?.is_none());
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -7,11 +7,14 @@ use rusqlite::params;
 
 impl Store {
     pub fn restrict_assistant_connection(&self) -> Result<()> {
-        self.conn().execute_batch(
+        let mut db = self.conn();
+        let tx = db.transaction()?;
+        tx.execute_batch(
             "CREATE TEMP TABLE assistant_scope (collection_id TEXT PRIMARY KEY, expires INTEGER);
              CREATE TEMP VIEW collections AS
                 SELECT co.* FROM main.collections co JOIN assistant_scope s ON co.id=s.collection_id
-                WHERE co.device_only=0 AND co.deleted_at IS NULL AND s.expires > unixepoch('subsec')*1000;
+                WHERE co.device_only=0 AND co.deleted_at IS NULL AND s.expires > (SELECT ct_now_ms());
+             DROP VIEW temp.visible_clips;
              CREATE TEMP VIEW visible_clips AS
                 SELECT c.* FROM main.visible_clips c JOIN temp.collections co ON co.id=c.collection_id
                 WHERE c.masked=0 AND c.kind <> 'sensitive' AND NOT EXISTS
@@ -33,6 +36,7 @@ impl Store {
                 UPDATE clips SET collection_id=(SELECT id FROM temp.collections) WHERE pk=new.pk;
              END;"
         )?;
+        tx.commit()?;
         Ok(())
     }
 

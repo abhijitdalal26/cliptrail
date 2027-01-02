@@ -129,6 +129,29 @@ fn policy_refreshes_in_open_session() {
         watched("other"),
         crate::IngestOutcome::Stored { .. }
     ));
+    for flags in 0u8..32 {
+        let text_only = flags & 1 != 0;
+        let ignore_files = flags & 2 != 0;
+        let app_only = flags & 4 != 0;
+        let assistant = flags & 8 != 0;
+        let paused = flags & 16 != 0;
+        let settings = serde_json::json!({
+            "text_only":text_only,"ignore_files":ignore_files,
+            "text_only_apps":if app_only {vec!["Editor*"]} else {vec![]},
+            "mcp_live_clipboard":assistant,"pause_until":if paused {i64::MAX} else {0}
+        });
+        std::fs::write(&file, settings.to_string()).unwrap();
+        assert_eq!(p.for_capture(true).is_ok(), assistant && !paused);
+        assert_eq!(p.for_capture(false).is_ok(), !paused);
+        if !paused {
+            for (app, matched) in [("editor.exe", true), ("other", false)] {
+                assert_eq!(
+                    matches!(watched(app), crate::IngestOutcome::Skipped { .. }),
+                    text_only || ignore_files || (app_only && matched)
+                );
+            }
+        }
+    }
     for key in ["skip_next", "withheld"] {
         std::fs::write(
             &file,

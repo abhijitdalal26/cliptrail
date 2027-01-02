@@ -214,6 +214,13 @@ pub(crate) fn write_stored(
     Ok(())
 }
 
+pub(super) fn recent_days(store: &Store, days: u32, now: Millis) -> Result<Value> {
+    let from = now.saturating_sub(i64::from(days) * 86_400_000);
+    Ok(serde_json::to_value(
+        store.day_counts(from, now.saturating_add(1))?,
+    )?)
+}
+
 fn dispatch(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
     let store = ctx.store;
     match name {
@@ -250,10 +257,10 @@ fn dispatch(ctx: &Ctx, name: &str, args: &Value) -> Result<Value> {
         }
         "day_counts" => {
             let days = limit_arg(args, 30, 365);
-            let now = clipd_core::now_millis();
-            let from = now - i64::from(days) * 86_400_000;
-            Ok(text_result(&serde_json::to_value(
-                store.day_counts(from, now + 1)?,
+            Ok(text_result(&recent_days(
+                store,
+                days,
+                clipd_core::now_millis(),
             )?))
         }
         "pin_clip" => {

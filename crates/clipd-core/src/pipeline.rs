@@ -1424,6 +1424,41 @@ mod tests {
         }
     }
     #[test]
+    fn property_review_and_retention_follow_changed_protections() {
+        for scope in [ClearScope::LocalOnly, ClearScope::AllDevices] {
+            for limit in [1, 2, 5, 50] {
+                let dir = TempDir::new();
+                let p = pipeline(&dir);
+                let mut ids = Vec::new();
+                for i in 0..12 {
+                    let mut input = text(&format!("sample entry {i}"));
+                    input.captured_at = 10;
+                    ids.push(stored_id(p.ingest(input).unwrap()));
+                }
+                let preview = p.preview_clear(true, scope).unwrap();
+                for (index, id) in ids.iter().enumerate() {
+                    if index % 3 == 0 {
+                        p.store().set_pinned(id, true).unwrap();
+                    }
+                }
+                assert!(p.clear_confirmed(&preview).is_err());
+                let head = p.store().journal_head().unwrap();
+                let mut remaining = 8;
+                while remaining > 0 {
+                    let batch = p.retain_batch(11, limit, || true).unwrap();
+                    assert_eq!(batch, remaining.min(limit as usize));
+                    remaining -= batch;
+                    assert_eq!(p.store().stats().unwrap().total, 4 + remaining as i64);
+                    for id in ids.iter().step_by(3) {
+                        assert!(p.store().get(id).unwrap().is_some());
+                    }
+                }
+                assert_eq!(p.store().journal_head().unwrap(), head);
+            }
+        }
+    }
+
+    #[test]
     fn clear_rechecks_the_exact_selection_and_scope() {
         for scope in [ClearScope::LocalOnly, ClearScope::AllDevices] {
             let dir = TempDir::new();
