@@ -399,7 +399,8 @@ impl PairOffers {
     /// Count a `POST /v1/pair` from `from`; Err when it's over the limit.
     /// Call before [`PairOffers::accept`].
     pub fn allow(&mut self, from: IpAddr, now: Millis) -> Result<(), PairError> {
-        self.attempts.retain(|(t, _)| now - t < 60_000);
+        self.attempts
+            .retain(|(t, _)| now.saturating_sub(*t) < 60_000);
         let from_here = self.attempts.iter().filter(|(_, ip)| *ip == from).count();
         if from_here >= MAX_PAIR_ATTEMPTS_PER_MIN
             || self.attempts.len() >= MAX_PAIR_ATTEMPTS_TOTAL_PER_MIN
@@ -644,6 +645,25 @@ mod tests {
             Some(PairError::RateLimited)
         );
         assert!(accept(&mut offers, good.request(), 70_000, &master).is_ok());
+    }
+
+    #[test]
+    fn property_pairing_budgets_isolate_addresses_and_expire() {
+        let a = IpAddr::from([192, 168, 1, 1]);
+        let b = IpAddr::from([192, 168, 1, 2]);
+        for start in [i64::MIN, 0, 120000, i64::MAX - 60000] {
+            for end in [i64::MIN, start, start + 59999, start + 60000, i64::MAX] {
+                let (mut offers, _) = offer(0);
+                for _ in 0..MAX_PAIR_ATTEMPTS_PER_MIN {
+                    offers.allow(a, start).unwrap();
+                }
+                assert!(offers.allow(b, start).is_ok());
+                assert_eq!(
+                    offers.allow(a, end).is_ok(),
+                    i128::from(end) - i128::from(start) >= 60000
+                );
+            }
+        }
     }
 
     #[test]

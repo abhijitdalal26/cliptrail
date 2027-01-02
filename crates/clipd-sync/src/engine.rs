@@ -1219,10 +1219,14 @@ mod recovery_tests {
         let mut cfg = e.pipeline.config().clone();
         cfg.device_only = true;
         let local = Pipeline::open(cfg).unwrap();
-        local.ingest(raw(101)).unwrap();
-        local.store().set_pinned(&id, true).unwrap();
-        assert!(e.shared_page(None, 0, 20).unwrap().is_empty());
-        assert!(e.shareable_outbox(20).unwrap().is_empty());
+        for at in [101, 101, 102, 109, 115] {
+            local.ingest(raw(at)).unwrap();
+            local.store().set_pinned(&id, at % 2 == 1).unwrap();
+            for limit in [1, 2, 20] {
+                assert!(e.shared_page(None, 0, limit).unwrap().is_empty());
+                assert!(e.shareable_outbox(limit).unwrap().is_empty());
+            }
+        }
         assert_eq!(e.db.outbox_len().unwrap(), 0);
         assert!(e.collect_local().unwrap().0.is_empty());
         assert!(

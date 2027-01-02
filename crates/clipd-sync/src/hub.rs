@@ -1162,9 +1162,13 @@ fn make_room(
             })
             .collect()
     };
-    let total = |v: &[(PathBuf, u64, Millis)]| v.iter().map(|f| f.1).sum::<u64>();
+    let fits = |v: &[(PathBuf, u64, Millis)]| {
+        v.iter()
+            .try_fold(len, |sum, f| sum.checked_add(f.1))
+            .is_some_and(|total| total <= cap)
+    };
     let files = staged();
-    if total(&files) + len <= cap {
+    if fits(&files) {
         return true;
     }
     for (path, _, at) in &files {
@@ -1172,11 +1176,11 @@ fn make_room(
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(&waiting);
-        if now - at > ORPHAN_AFTER_MS && !expected {
+        if now.saturating_sub(*at) > ORPHAN_AFTER_MS && !expected {
             let _ = std::fs::remove_file(path);
         }
     }
-    total(&staged()) + len <= cap
+    fits(&staged())
 }
 
 async fn put_blob(
@@ -1537,6 +1541,32 @@ mod tests {
         for ip in ["8.8.8.8", "172.32.0.1", "2001:db8::1", "::ffff:1.1.1.1"] {
             assert!(!is_lan(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    #[test]
+    fn property_staging_preserves_expected_blobs_within_budget() {
+        let dir = std::env::temp_dir().join(format!("ct-budget-{}", ulid::Ulid::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pending"), [0; 10]).unwrap();
+        for age in [i64::MIN, 0, ORPHAN_AFTER_MS, ORPHAN_AFTER_MS + 1] {
+            for size in [0, 9, 10, 11, 15, 16, u64::MAX] {
+                let orphan = dir.join("unused");
+                std::fs::write(&orphan, [0; 5]).unwrap();
+                let at = orphan
+                    .metadata()
+                    .unwrap()
+                    .modified()
+                    .unwrap()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as i64;
+                let fits = make_room(&dir, "new", size, at + age, 25, |id| id == "pending");
+                assert_eq!(fits, size <= if age > ORPHAN_AFTER_MS { 15 } else { 10 });
+                assert!(dir.join("pending").is_file());
+                assert_eq!(orphan.exists(), size <= 10 || age <= ORPHAN_AFTER_MS);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

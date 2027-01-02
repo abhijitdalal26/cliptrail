@@ -765,14 +765,19 @@ async fn older_local_file_beyond_list_limit_remains_fetchable() {
     };
     let hash = p.store().content_hash(&id).unwrap().unwrap();
     let blob_id = engine.keys.blob_id(&hash);
-    for i in 0..1_000 {
+    for i in 0..=1_000 {
         ingest(dir.0.join(format!("later-{i}.pdf")), 11 + i);
+        if matches!(
+            i + 1,
+            1 | 49 | 50 | 51 | 499 | 500 | 501 | 999 | 1000 | 1001
+        ) {
+            let sealed = engine.seal_file(&blob_id, 0, false).unwrap();
+            assert_eq!(
+                engine.open_file(&blob_id, 0, false, &sealed).unwrap(),
+                b"test fixture"
+            );
+        }
     }
-    let sealed = engine.seal_file(&blob_id, 0, false).unwrap();
-    assert_eq!(
-        engine.open_file(&blob_id, 0, false, &sealed).unwrap(),
-        b"test fixture"
-    );
     p.delete_local(&id).unwrap();
     assert!(engine.seal_file(&blob_id, 0, false).is_err());
 }

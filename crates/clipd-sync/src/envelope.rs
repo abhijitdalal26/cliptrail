@@ -422,28 +422,39 @@ mod tests {
 
     #[test]
     fn old_transfers_remove_private_paths_and_rich_data() {
+        for n in [1, 2, 3, 8, 16] {
+            let keys = SpaceKeys::new(SecretKey::generate());
+            let mut value = sample();
+            let Event::ClipAdded(c) = &mut value else {
+                unreachable!()
+            };
+            c.kind = Kind::File;
+            c.files = (0..n)
+                .map(|i| {
+                    if i % 2 == 0 {
+                        format!(r"C:\private{i}\same.pdf")
+                    } else {
+                        format!("/private{i}/same.pdf")
+                    }
+                })
+                .collect();
+            c.text = Some(c.files.join("\n"));
+            c.html = Some("alternative".into());
+            let mut env = Envelope::seal(&keys, "SPACE", "DEV1", 42, &value).unwrap();
+            let id = env.event_id.clone();
+            assert_eq!(
+                env.prepare_transfer(&keys, "SPACE").unwrap(),
+                Some(vec![3; 32])
+            );
+            assert_eq!(id, env.event_id);
+            let Event::ClipAdded(clean) = env.open(&keys, "SPACE").unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(clean.files, vec!["same.pdf"; n]);
+            assert_eq!(clean.text, Some(clean.files.join("\n")));
+            assert!(clean.html.is_none());
+        }
         let keys = SpaceKeys::new(SecretKey::generate());
-        let mut value = sample();
-        let Event::ClipAdded(c) = &mut value else {
-            unreachable!()
-        };
-        c.kind = Kind::File;
-        c.files = vec![r"C:\one\same.pdf".into(), "/two/same.pdf".into()];
-        c.text = Some(c.files.join("\n"));
-        c.html = Some("alternative".into());
-        let mut env = Envelope::seal(&keys, "SPACE", "DEV1", 42, &value).unwrap();
-        let id = env.event_id.clone();
-        assert_eq!(
-            env.prepare_transfer(&keys, "SPACE").unwrap(),
-            Some(vec![3; 32])
-        );
-        assert_eq!(id, env.event_id);
-        let Event::ClipAdded(clean) = env.open(&keys, "SPACE").unwrap() else {
-            unreachable!()
-        };
-        assert_eq!(clean.files, ["same.pdf", "same.pdf"]);
-        assert_eq!(clean.text.as_deref(), Some("same.pdf\nsame.pdf"));
-        assert!(clean.html.is_none());
         let mut value = sample();
         let Event::ClipAdded(c) = &mut value else {
             unreachable!()
