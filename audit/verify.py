@@ -1,11 +1,39 @@
 """Replay anonymous scores offline. Use --sources with a full Git checkout."""
+import csv
 import hashlib
+import re
+import subprocess
 import json
 import random
 import statistics
 import sys
 
 from ablate import here, payload, score, spec
+
+
+def check_regression_links():
+    root = here.parent
+    files = subprocess.check_output(
+        ["git", "ls-files", "-z", "crates/**/*.rs", "apps/desktop/src-tauri/src/**/*.rs",
+         "apps/desktop/src-tauri/src/*.rs"], cwd=root
+    ).decode().split("\0")
+    tests = set()
+    for path in filter(None, files):
+        source = (root / path).read_text(encoding="utf8")
+        tests.update(re.findall(
+            r"#\[(?:tokio::)?test(?:\([^\]]*\))?\]\s*(?:async\s+)?fn\s+(\w+)", source
+        ))
+    with (here / "fixes.csv").open(encoding="utf8", newline="") as stream:
+        for row in csv.DictReader(stream):
+            if row["coverage"] != "property":
+                continue
+            refs = row["test_or_check"].split(" / ")
+            if refs[0].endswith(".mjs"):
+                name, prefix = refs
+                source = (root / "apps/desktop/tests" / name).read_text(encoding="utf8")
+                assert f'property("{prefix}' in source, row
+            else:
+                assert tests.issuperset(refs), row
 
 
 def verify():
@@ -48,4 +76,5 @@ if __name__ == "__main__":
     for patch in [dict(initial=31), dict(repeat=86399), dict(repeatRequiresInitial=True)]:
         assert score(json.dumps(dict(valid, **patch)))[0] < 75
     assert score(json.dumps(dict(valid, consents=[1]))) == score("oops") == [0, 0]
+    check_regression_links()
     verify()
