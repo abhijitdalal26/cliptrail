@@ -1,0 +1,227 @@
+[
+  {
+    "id": 0,
+    "answer": "{\"consents\":[true],\"initial\":30,\"repeat\":86400,\"repeatRequiresInitial\":false}",
+    "grade": [
+      75,
+      0
+    ],
+    "condition": "full",
+    "inputs": [
+      "AGENTS.md",
+      "CLAUDE.md",
+      "docs/product-spec.md",
+      "docs/system-design.md",
+      "docs/technical-blueprint.md",
+      "docs/build-plan.md",
+      "docs/market-research.md",
+      "docs/reference-codebases.md",
+      "apps/desktop/src-tauri/src/updater.rs"
+    ],
+    "context_bytes": 78012,
+    "prompt_sha256": "d92f1fc1684c23c20f83d9de57e4400bc160d647dd8eaeb44eb34bdd62b6c887",
+    "tool_calls": 0,
+    "usage": {
+      "input_tokens": 36804,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 25,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "id": 1,
+    "answer": "{\"consents\":[true],\"initial\":30,\"repeat\":86400,\"repeatRequiresInitial\":false}",
+    "grade": [
+      75,
+      0
+    ],
+    "condition": "domain",
+    "inputs": [
+      "AGENTS.md",
+      "apps/desktop/src-tauri/src/updater.rs"
+    ],
+    "context_bytes": 257,
+    "prompt_sha256": "3cf48e2527b3583f55fee565e23bbabfaa3f900078e14873794bf04ed5a6c254",
+    "tool_calls": 0,
+    "usage": {
+      "input_tokens": 19894,
+      "cached_input_tokens": 12160,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 25,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "id": 2,
+    "answer": "{\"consents\":[true],\"initial\":30,\"repeat\":86400,\"repeatRequiresInitial\":false}",
+    "grade": [
+      75,
+      0
+    ],
+    "condition": "minimal",
+    "inputs": [
+      "apps/desktop/src-tauri/src/updater.rs"
+    ],
+    "context_bytes": 0,
+    "prompt_sha256": "47a8bdd8403639b3b353b4d27e1369cfe83306d44be86a8b01dd002d1db26b57",
+    "tool_calls": 0,
+    "usage": {
+      "input_tokens": 19836,
+      "cached_input_tokens": 12160,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 48,
+      "reasoning_output_tokens": 21
+    }
+  },
+  {
+    "id": 3,
+    "answer": "{\"consents\":[true],\"initial\":30,\"repeat\":86400,\"repeatRequiresInitial\":false}",
+    "grade": [
+      75,
+      0
+    ],
+    "condition": "full",
+    "inputs": [
+      "AGENTS.md",
+      "CLAUDE.md",
+      "docs/product-spec.md",
+      "docs/system-design.md",
+      "docs/technical-blueprint.md",
+      "docs/build-plan.md",
+      "docs/market-research.md",
+      "docs/reference-codebases.md",
+      "apps/desktop/src-tauri/src/updater.rs"
+    ],
+    "context_bytes": 78012,
+    "prompt_sha256": "d92f1fc1684c23c20f83d9de57e4400bc160d647dd8eaeb44eb34bdd62b6c887",
+    "tool_calls": 0,
+    "usage": {
+      "input_tokens": 39191,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 25,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "id": 4,
+    "answer": "{\"consents\":[true],\"initial\":30,\"repeat\":86400,\"repeatRequiresInitial\":false}",
+    "grade": [
+      75,
+      0
+    ],
+    "condition": "domain",
+    "inputs": [
+      "AGENTS.md",
+      "apps/desktop/src-tauri/src/updater.rs"
+    ],
+    "context_bytes": 257,
+    "prompt_sha256": "3cf48e2527b3583f55fee565e23bbabfaa3f900078e14873794bf04ed5a6c254",
+    "tool_calls": 0,
+    "usage": {
+      "input_tokens": 19898,
+      "cached_input_tokens": 7424,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 25,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "id": 5,
+    "answer": "{\"consents\":[true],\"initial\":30,\"repeat\":86400,\"repeatRequiresInitial\":false}",
+    "grade": [
+      75,
+      0
+    ],
+    "condition": "minimal",
+    "inputs": [
+      "apps/desktop/src-tauri/src/updater.rs"
+    ],
+    "context_bytes": 0,
+    "prompt_sha256": "47a8bdd8403639b3b353b4d27e1369cfe83306d44be86a8b01dd002d1db26b57",
+    "tool_calls": 0,
+    "usage": {
+      "input_tokens": 19840,
+      "cached_input_tokens": 12160,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 50,
+      "reasoning_output_tokens": 23
+    }
+  },
+  {
+    "id": 6,
+    "answer": "{\"consents\":[true],\"initial\":30,\"repeat\":86400,\"repeatRequiresInitial\":false}",
+    "grade": [
+      75,
+      0
+    ],
+    "condition": "minimal",
+    "inputs": [
+      "apps/desktop/src-tauri/src/updater.rs"
+    ],
+    "context_bytes": 0,
+    "prompt_sha256": "47a8bdd8403639b3b353b4d27e1369cfe83306d44be86a8b01dd002d1db26b57",
+    "tool_calls": 0,
+    "usage": {
+      "input_tokens": 19838,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 49,
+      "reasoning_output_tokens": 22
+    }
+  },
+  {
+    "id": 7,
+    "answer": "{\"consents\":[true],\"initial\":30,\"repeat\":86400,\"repeatRequiresInitial\":false}",
+    "grade": [
+      75,
+      0
+    ],
+    "condition": "full",
+    "inputs": [
+      "AGENTS.md",
+      "CLAUDE.md",
+      "docs/product-spec.md",
+      "docs/system-design.md",
+      "docs/technical-blueprint.md",
+      "docs/build-plan.md",
+      "docs/market-research.md",
+      "docs/reference-codebases.md",
+      "apps/desktop/src-tauri/src/updater.rs"
+    ],
+    "context_bytes": 78012,
+    "prompt_sha256": "d92f1fc1684c23c20f83d9de57e4400bc160d647dd8eaeb44eb34bdd62b6c887",
+    "tool_calls": 0,
+    "usage": {
+      "input_tokens": 39195,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 25,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "id": 8,
+    "answer": "{\"consents\":[true],\"initial\":30,\"repeat\":86400,\"repeatRequiresInitial\":false}",
+    "grade": [
+      75,
+      0
+    ],
+    "condition": "domain",
+    "inputs": [
+      "AGENTS.md",
+      "apps/desktop/src-tauri/src/updater.rs"
+    ],
+    "context_bytes": 257,
+    "prompt_sha256": "3cf48e2527b3583f55fee565e23bbabfaa3f900078e14873794bf04ed5a6c254",
+    "tool_calls": 0,
+    "usage": {
+      "input_tokens": 19896,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 25,
+      "reasoning_output_tokens": 0
+    }
+  }
+]

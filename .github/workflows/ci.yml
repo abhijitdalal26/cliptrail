@@ -140,6 +140,7 @@ jobs:
           tool: cargo-audit
       - run: cargo audit
       - run: python -B -m unittest discover -s .github/scripts
+      - run: python -B .github/scripts/check_contracts.py
       - run: python -B .github/scripts/check_licenses.py
 
   android:

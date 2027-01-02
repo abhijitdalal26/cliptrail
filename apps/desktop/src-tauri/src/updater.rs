@@ -216,12 +216,27 @@ fn check_due(consent: Option<bool>, uptime: Duration, since_last: Option<Duratio
 
 #[test]
 fn no_background_checks_without_explicit_consent() {
-    for pref in [None, Some(false)] {
-        assert!(!check_due(pref, CHECK_EVERY, None));
-        assert!(!check_due(pref, CHECK_EVERY, Some(CHECK_EVERY)));
+    assert_eq!(crate::settings::Settings::default().auto_update_check, None);
+    for consent in [None, Some(false), Some(true)] {
+        for uptime in [0, 29, 30, 31, 86400] {
+            for elapsed in [None, Some(0), Some(86399), Some(86400), Some(86401)] {
+                let expected = consent == Some(true)
+                    && match elapsed {
+                        None => uptime >= 30,
+                        Some(seconds) => seconds >= 86400,
+                    };
+                assert_eq!(
+                    check_due(
+                        consent,
+                        Duration::from_secs(uptime),
+                        elapsed.map(Duration::from_secs)
+                    ),
+                    expected,
+                    "consent={consent:?}, uptime={uptime}, elapsed={elapsed:?}"
+                );
+            }
+        }
     }
-    assert!(check_due(Some(true), FIRST_CHECK_DELAY, None));
-    assert!(!check_due(Some(true), CHECK_EVERY, Some(Duration::ZERO)));
 }
 
 /// Background checks, only while "Check for updates automatically" is on:

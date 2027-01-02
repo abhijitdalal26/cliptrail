@@ -1,0 +1,75 @@
+baseline_path,bytes,role,action,claim_ranges
+.devin/blueprint.yaml,1644,agent setup,prune,1-10:E 11-26:R 27-30:E
+AGENTS.md,2009,automatic,prune,1-6:R 7-15:J 16-20:E 21-22:J 23-34:R
+CLAUDE.md,5030,automatic,retire,1-6:R 7-7:J 8-8:E 9-10:R 11-11:E 12-12:R 13-13:E 14-14:J 15-16:R 17-17:E 18-18:J 19-20:R 21-24:J 25-27:E 28-28:R 29-30:J
+CODE_OF_CONDUCT.md,367,reference,retain,1-5:J
+CONTRIBUTING.md,1742,reference,prune,1-10:J 11-14:E 15-18:R 19-21:J 22-22:E 23-23:R
+LICENSE,1070,public or legal,retain,1-end:J
+README.md,11999,reference,prune,1-15:J 16-17:E 18-42:R 43-50:J 51-92:R 93-107:J 108-124:R 125-131:J
+ROADMAP.md,2000,reference,retain,1-2:J 3-21:R 22-40:J
+SECURITY.md,1912,reference,retain,1-4:J 5-8:R 9-16:E 17-27:J
+apps/android-spike/README.md,9167,reference,retain,1-7:J 8-11:E 12-37:R 38-49:E 50-142:J
+apps/desktop/ANDROID.md,7610,reference,retain,1-9:J 10-39:R 40-64:E 65-93:J 94-110:R 111-121:J
+apps/desktop/index.html,951,public or legal,retain,1-end:J
+apps/desktop/practice.html,2956,public or legal,retain,1-end:J
+branding/README.md,2704,reference,retain,1-6:J 7-45:R 46-57:E
+crates/clipd-mcp/README.md,2511,reference,retain,1-8:R 9-16:E 17-41:R 42-49:J 50-57:E
+docker/README.md,4654,reference,retain,1-14:R 15-53:J 54-63:E 64-105:R
+docs/adr/0001-off-lan-sync.md,4565,reference,retain,1-25:J 26-57:R 58-71:J
+docs/adr/0002-local-db-encryption.md,3697,reference,retain,1-30:J 31-47:E 48-64:R 65-72:J
+docs/android-plan.md,38512,reference,retire,1-51:J 52-113:R 114-120:E 121-173:R 174-213:R 214-264:J
+docs/build-plan.md,6498,required read,retire,1-22:J 23-57:R 58-90:J
+docs/code-signing.md,4215,reference,retain,1-24:J 25-74:E 75-97:J
+docs/dependency-review.md,7114,reference,retain,1-18:J 19-33:E 34-61:J 62-81:E
+docs/feature-candidates.md,11539,reference,retain,1-101:J
+docs/implementation-status.md,13722,reference,retain,1-62:R 63-80:E 81-105:J 106-133:R 134-140:J
+docs/linux.md,4123,reference,retain,1-6:J 7-39:R 40-101:E
+docs/market-research.md,11152,required read,retain,1-100:J
+docs/product-spec.md,16274,required read,retire,1-26:J 27-44:R 45-72:R 73-98:E 99-118:R 119-197:J
+docs/reference-codebases.md,5372,required read,prune,1-44:J
+docs/release.md,5047,reference,retain,1-17:E 18-35:J 36-42:E 43-58:R 59-74:J
+docs/scorecard.md,1867,reference,retain,1-8:J 9-20:E
+docs/system-design.md,13296,required read,retire,1-72:R 73-101:E 102-130:R 131-173:E 174-193:R 194-212:E 213-215:J
+docs/technical-blueprint.md,18211,required read,retire,1-29:J 30-48:R 49-92:J 93-119:E 120-129:R 130-173:J
+site/404.html,16764,public or legal,retain,1-end:J
+site/_src/docs/ai-assistants.html,10625,public or legal,retain,1-end:J
+site/_src/docs/android.html,6589,public or legal,retain,1-end:J
+site/_src/docs/cli.html,10737,public or legal,retain,1-end:J
+site/_src/docs/data.html,5149,public or legal,retain,1-end:J
+site/_src/docs/faq.html,4883,public or legal,retain,1-end:J
+site/_src/docs/index.html,6623,public or legal,retain,1-end:J
+site/_src/docs/kinds.html,6848,public or legal,retain,1-end:J
+site/_src/docs/picker.html,4647,public or legal,retain,1-end:J
+site/_src/docs/privacy-security.html,7682,public or legal,retain,1-end:J
+site/_src/docs/search.html,5778,public or legal,retain,1-end:J
+site/_src/docs/settings.html,7466,public or legal,retain,1-end:J
+site/_src/docs/shortcuts.html,2594,public or legal,retain,1-end:J
+site/_src/docs/smart-actions.html,6986,public or legal,retain,1-end:J
+site/_src/docs/sync.html,9899,public or legal,retain,1-end:J
+site/_src/docs/troubleshooting.html,8206,public or legal,retain,1-end:J
+site/_src/og.html,6390,public or legal,retain,1-end:J
+site/changelog.html,36987,public or legal,retain,1-end:J
+site/code-signing.html,18917,public or legal,retain,1-end:J
+site/docs/ai-assistants.html,38598,public or legal,retain,1-end:J
+site/docs/android.html,26993,public or legal,retain,1-end:J
+site/docs/cli.html,31104,public or legal,retain,1-end:J
+site/docs/data.html,25600,public or legal,retain,1-end:J
+site/docs/faq.html,25009,public or legal,retain,1-end:J
+site/docs/index.html,27036,public or legal,retain,1-end:J
+site/docs/kinds.html,29086,public or legal,retain,1-end:J
+site/docs/picker.html,24817,public or legal,retain,1-end:J
+site/docs/privacy-security.html,27998,public or legal,retain,1-end:J
+site/docs/search.html,27463,public or legal,retain,1-end:J
+site/docs/settings.html,27680,public or legal,retain,1-end:J
+site/docs/shortcuts.html,25818,public or legal,retain,1-end:J
+site/docs/smart-actions.html,27172,public or legal,retain,1-end:J
+site/docs/sync.html,30269,public or legal,retain,1-end:J
+site/docs/troubleshooting.html,28517,public or legal,retain,1-end:J
+site/download.html,30666,public or legal,retain,1-end:J
+site/index.html,67176,public or legal,retain,1-end:J
+site/privacy.html,19291,public or legal,retain,1-end:J
+site/robots.txt,88,public or legal,retain,1-end:J
+site/security.html,18698,public or legal,retain,1-end:J
+third_party/README.md,1795,reference,retain,1-8:R 9-15:J 16-30:R 31-39:E
+third_party/libsqlite3-sys/LICENSE,1067,public or legal,retain,1-end:J
+third_party/libsqlite3-sys/README.md,16276,reference,retain,1-14:J 15-150:R 151-216:E 217-262:J
