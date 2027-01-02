@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createVisibility } from "../src/lib/visibility.ts";
+import { bindTrayVisibility, createVisibility } from "../src/lib/visibility.ts";
 
 test("a late startup query cannot reopen a hidden dashboard", async () => {
   const visibility = createVisibility(false);
@@ -29,4 +29,27 @@ test("show refreshes each subscriber once, hides and repeated shows do no work",
   visibility.set(false);
   visibility.set(true);
   assert.equal(reads, 2);
+});
+
+test("hidden startup pauses animations before the first native visibility reply", async () => {
+  const state = createVisibility(false);
+  const changes = [];
+  const stop = bindTrayVisibility(state, {
+    toggleAttribute(name, paused) {
+      assert.equal(name, "data-in-tray");
+      changes.push(paused);
+      return paused;
+    },
+  });
+  assert.deepEqual(changes, [true]);
+  const late = state.initialize(Promise.resolve(false));
+  state.set(true);
+  await late;
+  assert.deepEqual(changes, [true, false]);
+  state.set(false);
+  state.set(false);
+  state.set(true);
+  stop();
+  state.set(false);
+  assert.deepEqual(changes, [true, false, true, false]);
 });

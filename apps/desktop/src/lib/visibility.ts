@@ -24,3 +24,10 @@ export function createVisibility(initial: boolean) {
     },
   };
 }
+
+/** WebView2 can animate a hidden native window before its first show. */
+export function bindTrayVisibility(visibility: ReturnType<typeof createVisibility>, root: Pick<Element, "toggleAttribute">) {
+  const update = () => root.toggleAttribute("data-in-tray", !visibility.snapshot());
+  update();
+  return visibility.subscribe(update);
+}

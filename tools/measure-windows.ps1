@@ -5,14 +5,16 @@ Measure a running ClipTrail and its WebView2 descendants without reading user co
 pwsh -NoProfile -File tools/measure-windows.ps1 -Seconds 60
 .EXAMPLE
 Run with -WaitForStartup before starting a fresh dashboard in another terminal.
-The startup metric is time from process creation to observing a visible window.
-Hidden launches and single-instance redirections cannot produce this measurement.
+Startup measures process creation to a visible ClipTrail dashboard.
+For tray launches use -WaitForStartup -Tray to time the watcher and hidden
+dashboard instead. Neither metric measures first paint or UI interactivity.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Running')]
 param(
     [Parameter(ParameterSetName = 'Running')]
     [ValidateRange(1, 2147483647)][int]$RootProcessId,
     [Parameter(ParameterSetName = 'Startup', Mandatory)][switch]$WaitForStartup,
+    [Parameter(ParameterSetName = 'Startup')][switch]$Tray,
     [ValidateRange(1, 3600)][int]$Seconds = 60,
     [ValidateRange(1, 60)][int]$IntervalSeconds = 5
 )
@@ -45,6 +47,41 @@ function Get-ClipTrailSample {
     return $tree
 }
 
+if (-not ('ClipTrailProbe' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ClipTrailProbe {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
+    public static IntPtr Dashboard(int pid, bool visible) {
+        IntPtr h=IntPtr.Zero;
+        uint owner;
+        while ((h=FindWindowEx(IntPtr.Zero,h,null,"ClipTrail"))!=IntPtr.Zero) {
+            GetWindowThreadProcessId(h,out owner);
+            if (owner==pid && (!visible || IsWindowVisible(h))) return h;
+        }
+        return IntPtr.Zero;
+    }
+    public static bool Watcher(int pid) {
+        IntPtr h=IntPtr.Zero;
+        uint owner;
+        while ((h=FindWindowEx(new IntPtr(-3),h,"ClipTrailMessageWindow",null))!=IntPtr.Zero) {
+            GetWindowThreadProcessId(h,out owner);
+            if (owner==pid && GetWindowLongPtr(h,-21)!=IntPtr.Zero) return true;
+        }
+        return false;
+    }
+}
+'@
+}
+
 $startupMs = $null
 if ($WaitForStartup) {
     $armed = [DateTime]::UtcNow
@@ -53,14 +90,17 @@ if ($WaitForStartup) {
         $apps = @(Get-Process -Name cliptrail -ErrorAction SilentlyContinue | Where-Object {
             $_.SessionId -eq $session -and $_.StartTime.ToUniversalTime() -ge $armed
         })
-        if ($apps.Count -eq 1 -and $apps[0].MainWindowHandle -ne [IntPtr]::Zero) {
+        # MainWindowHandle can point at Tauri's single-instance helper.
+        if ($apps.Count -eq 1 -and
+            [ClipTrailProbe]::Dashboard($apps[0].Id, !$Tray) -ne [IntPtr]::Zero -and
+            (!$Tray -or [ClipTrailProbe]::Watcher($apps[0].Id))) {
             $RootProcessId = $apps[0].Id
             $startupMs = [Math]::Round(([DateTime]::UtcNow - $apps[0].StartTime.ToUniversalTime()).TotalMilliseconds)
             break
         }
         Start-Sleep -Milliseconds 50
     } while ($timeout.Elapsed.TotalSeconds -lt 60)
-    if ($null -eq $startupMs) { throw 'No new visible ClipTrail window within 60 seconds.' }
+    if ($null -eq $startupMs) { throw 'No new ClipTrail reached the requested startup state within 60 seconds.' }
 }
 
 $previous = Get-ClipTrailSample
@@ -96,7 +136,9 @@ do {
 $elapsed = $watch.Elapsed.TotalSeconds
 $oneCorePercent = 100 * $cpuTicks / [TimeSpan]::TicksPerSecond / $elapsed
 [pscustomobject]@{
-    ObservedWindowMs = $startupMs
+    ObservedWindowMs = if (!$Tray) { $startupMs }
+    TrayStartupMs = if ($Tray) { $startupMs }
+    WatcherWindow = [ClipTrailProbe]::Watcher($RootProcessId)
     ElapsedSeconds = [Math]::Round($elapsed, 2)
     CpuPercent = [Math]::Round($oneCorePercent / [Environment]::ProcessorCount, 3)
     CpuOneCorePercent = [Math]::Round($oneCorePercent, 3)

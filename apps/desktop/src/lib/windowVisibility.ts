@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { isTauri } from "./api";
 import { isAndroid } from "./platform";
-import { createVisibility } from "./visibility";
+import { bindTrayVisibility, createVisibility } from "./visibility";
 
 // Picker unmounts its whole panel on hide. Only the native dashboard can
 // remain mounted in the tray with a WebView that reports itself visible.
@@ -26,6 +26,7 @@ async function observeDashboard() {
 }
 
 if (dashboard) {
+  bindTrayVisibility(windowVisibility, document.documentElement);
   void observeDashboard().catch(() => windowVisibility.set(!document.hidden));
 } else {
   document.addEventListener("visibilitychange", () => windowVisibility.set(!document.hidden));

@@ -410,11 +410,21 @@
 }
 .anim-sheet { animation: sheet-in 220ms var(--ease-out-soft) both; }
 
+/* A hidden Tauri window can still be visible to WebView2. Pause the
+   entire document, including loading placeholders and portal spinners. */
+html[data-in-tray] *,
+html[data-in-tray] *::before,
+html[data-in-tray] *::after {
+  animation-play-state: paused !important;
+  transition-duration: 0s !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
   }
 }
