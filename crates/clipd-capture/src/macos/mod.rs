@@ -24,25 +24,7 @@ use clipd_core::RawClip;
 
 use crate::{ForeignWindow, WriteContent};
 
-/// Running watcher; stops its thread when dropped.
-pub struct Watcher {
-    _inner: watcher::Watcher,
-}
-
-impl Watcher {
-    pub(crate) fn is_running(&self) -> bool {
-        self._inner.is_running()
-    }
-
-    pub fn spawn<F>(on_clip: F) -> Result<Self>
-    where
-        F: Fn(RawClip) + Send + 'static,
-    {
-        Ok(Self {
-            _inner: watcher::Watcher::spawn(on_clip)?,
-        })
-    }
-}
+pub(crate) use watcher::spawn;
 
 pub fn read_current() -> Result<Option<RawClip>> {
     pasteboard::read_current()

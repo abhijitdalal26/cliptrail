@@ -36,6 +36,7 @@ pub fn manual_space(id: &str) -> bool {
 pub mod pairing;
 pub mod relay;
 pub mod relay_link;
+mod transport;
 pub mod wire;
 
 use std::path::Path;

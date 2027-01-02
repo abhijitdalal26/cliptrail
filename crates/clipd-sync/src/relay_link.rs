@@ -17,9 +17,10 @@
 //! ids it has seen, so an event that arrives through both paths is applied
 //! once.
 
+use crate::transport::{blocking, error_message, lock};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -88,31 +89,7 @@ pub fn http_builder() -> reqwest::ClientBuilder {
 }
 
 fn relay_http() -> Result<reqwest::Client> {
-    http_builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .context("build HTTP client")
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|_| anyhow!("sync worker panicked"))?
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-async fn error_message(resp: reqwest::Response) -> String {
-    let status = resp.status();
-    let body = resp.bytes().await.unwrap_or_default();
-    serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
-        .map(|e| e.chars().take(200).collect())
-        .unwrap_or_else(|| format!("HTTP {status}"))
+    crate::transport::http(CONNECT_TIMEOUT, REQUEST_TIMEOUT)
 }
 
 /// The relay refused this device's key (revoked, or never enrolled).
@@ -152,7 +129,7 @@ pub async fn hello(http: &reqwest::Client, base: &str) -> Result<RelayHello> {
         .await
         .with_context(|| format!("relay at {base} unreachable"))?;
     if !resp.status().is_success() {
-        bail!("relay at {base}: {}", error_message(resp).await);
+        bail!("relay at {base}: {}", error_message(resp, Some(200)).await);
     }
     let body = resp.bytes().await.context("read relay hello")?;
     let h: RelayHello =
@@ -214,7 +191,7 @@ impl RelayConn {
             .with_context(|| format!("relay at {} unreachable", self.base))?;
         let st = resp.status();
         if st == reqwest::StatusCode::UNAUTHORIZED || st == reqwest::StatusCode::FORBIDDEN {
-            let msg = error_message(resp).await;
+            let msg = error_message(resp, Some(200)).await;
             if msg.contains("clock") {
                 bail!("relay refused the request: {msg} (check this device's clock)");
             }
@@ -232,7 +209,10 @@ impl RelayConn {
     ) -> Result<Vec<u8>> {
         let resp = self.send(method, pq, body).await?;
         if !resp.status().is_success() {
-            bail!("relay {what} failed: {}", error_message(resp).await);
+            bail!(
+                "relay {what} failed: {}",
+                error_message(resp, Some(200)).await
+            );
         }
         Ok(resp.bytes().await.context(what.to_owned())?.to_vec())
     }
@@ -264,7 +244,10 @@ impl RelayConn {
                     "this space is already registered on that relay (another of your devices may have added it)"
                 )
             }
-            _ => bail!("relay refused registration: {}", error_message(resp).await),
+            _ => bail!(
+                "relay refused registration: {}",
+                error_message(resp, Some(200)).await
+            ),
         }
     }
 
@@ -299,7 +282,7 @@ impl RelayConn {
             return Ok(());
         }
         let st = resp.status();
-        let msg = error_message(resp).await;
+        let msg = error_message(resp, Some(200)).await;
         if st == reqwest::StatusCode::FORBIDDEN || st == reqwest::StatusCode::UNAUTHORIZED {
             return Err(RelayDenied(msg).into());
         }
@@ -346,7 +329,10 @@ impl RelayConn {
             return Ok(None);
         }
         if !resp.status().is_success() {
-            bail!("relay image download failed: {}", error_message(resp).await);
+            bail!(
+                "relay image download failed: {}",
+                error_message(resp, Some(200)).await
+            );
         }
         Ok(Some(crate::engine::image_body(resp).await?))
     }
@@ -362,7 +348,10 @@ impl RelayConn {
         if resp.status().is_success() || resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(());
         }
-        bail!("relay revoke failed: {}", error_message(resp).await)
+        bail!(
+            "relay revoke failed: {}",
+            error_message(resp, Some(200)).await
+        )
     }
 
     pub async fn leave(&self) -> Result<()> {

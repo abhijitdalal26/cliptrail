@@ -3,10 +3,8 @@
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc;
-use std::thread::JoinHandle;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::Result;
 use clipd_core::RawClip;
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::DataExchange::{
@@ -33,56 +31,23 @@ struct State {
     reopens: Cell<u8>,
 }
 
-pub struct Watcher {
-    hwnd: isize,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Watcher {
-    pub(crate) fn is_running(&self) -> bool {
-        self.thread.as_ref().is_some_and(|t| !t.is_finished())
-    }
-
-    pub fn spawn<F>(on_clip: F) -> Result<Self>
-    where
-        F: Fn(RawClip) + Send + 'static,
-    {
-        let (tx, rx) = mpsc::channel::<std::result::Result<isize, String>>();
-        let thread = std::thread::Builder::new()
-            .name("clipd-clipboard-watcher".into())
-            .spawn(move || run(Box::new(on_clip), tx))
-            .context("spawning clipboard watcher thread")?;
-        match rx.recv() {
-            Ok(Ok(hwnd)) => Ok(Watcher {
-                hwnd,
-                thread: Some(thread),
-            }),
-            Ok(Err(e)) => {
-                let _ = thread.join();
-                Err(anyhow!(e))
-            }
-            Err(_) => {
-                let _ = thread.join();
-                Err(anyhow!("clipboard watcher thread exited during startup"))
-            }
-        }
-    }
-}
-
-impl Drop for Watcher {
-    fn drop(&mut self) {
-        if let Some(thread) = self.thread.take() {
+pub(crate) fn spawn<F>(on_clip: F) -> Result<crate::WatcherHandle>
+where
+    F: Fn(RawClip) + Send + 'static,
+{
+    crate::WatcherHandle::start(
+        move |ready| run(Box::new(on_clip), ready),
+        |hwnd| {
             // WM_CLOSE -> DestroyWindow -> WM_DESTROY -> PostQuitMessage.
-            unsafe { PostMessageW(self.hwnd as HWND, WM_CLOSE, 0, 0) };
-            let _ = thread.join();
-        }
-    }
+            if unsafe { PostMessageW(*hwnd as HWND, WM_CLOSE, 0, 0) } == 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            Ok(())
+        },
+    )
 }
 
-fn run(
-    on_clip: Box<dyn Fn(RawClip) + Send>,
-    ready: mpsc::Sender<std::result::Result<isize, String>>,
-) {
+fn run(on_clip: Box<dyn Fn(RawClip) + Send>, ready: crate::lifecycle::Ready<isize>) {
     let state = Box::new(State {
         on_clip,
         last_sequence: Cell::new(None),

@@ -22,10 +22,11 @@
 //! ([`crate::relay_link`]) that forwards this log to them and pulls what
 //! off-LAN devices posted there into it.
 
+use crate::transport::lock;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -181,10 +182,6 @@ impl Hub {
             })
             .collect()
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A pairing QR to show.
@@ -1480,6 +1477,34 @@ async fn ws_session(hub: Arc<Hub>, device: String, since: i64, mut socket: WebSo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn property_only_live_selected_sends_can_be_confirmed_once() {
+        // 0515612: exercise reordered receipts on both sides of the queue
+        // capacity and expiry boundaries, including a backwards clock.
+        const DAY: i64 = 86_400_000;
+        for count in 1..=64i64 {
+            for elapsed in [-1, 0, DAY - 1, DAY, DAY + 1] {
+                let mut list = super::Transfers::default();
+                for seq in 0..count {
+                    list.queue(seq, format!("event-{seq}"), 100);
+                }
+                for index in 0..67 {
+                    let seq = (index * 19 + count) % 67;
+                    let id = format!("event-{seq}");
+                    let eligible =
+                        (count - 32..count).contains(&seq) && (0..DAY).contains(&elapsed);
+                    assert_eq!(
+                        list.confirm(id.as_bytes(), 100 + elapsed),
+                        eligible,
+                        "count {count}, elapsed {elapsed}, seq {seq}"
+                    );
+                    assert!(!list.confirm(id.as_bytes(), 100 + elapsed));
+                }
+                assert!(list.0.iter().all(|row| row.stored));
+            }
+        }
+    }
+
     #[test]
     fn confirmations_are_short_lived_bounded_and_idempotent() {
         let mut list = super::Transfers::default();

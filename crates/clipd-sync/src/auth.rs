@@ -108,6 +108,42 @@ impl AuthHeader {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn property_clock_window_at_signed_extremes() {
+        use super::{AuthHeader, MAX_SKEW_MS};
+        use crate::relay::RelayAuth;
+        for ts in [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX] {
+            let lan = AuthHeader {
+                ts,
+                device_id: String::new(),
+                mac: vec![],
+            };
+            let relay = RelayAuth {
+                ts,
+                space: String::new(),
+                device: String::new(),
+                nonce: vec![],
+                sig: vec![],
+            };
+            for delta in [
+                i64::MIN,
+                -MAX_SKEW_MS - 1,
+                -MAX_SKEW_MS,
+                -1,
+                0,
+                1,
+                MAX_SKEW_MS,
+                MAX_SKEW_MS + 1,
+                i64::MAX,
+            ] {
+                let now = ts.wrapping_add(delta);
+                let expected = (i128::from(now) - i128::from(ts)).abs() <= i128::from(MAX_SKEW_MS);
+                assert_eq!(lan.fresh(now), expected);
+                assert_eq!(relay.fresh(now), expected);
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

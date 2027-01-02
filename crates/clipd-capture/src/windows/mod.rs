@@ -10,7 +10,7 @@ mod live_tests;
 
 pub use clipboard::{read_current, write_clip, write_sensitive_text};
 pub use paste::{paste_into, remember_foreground};
-pub use watcher::Watcher;
+pub(crate) use watcher::spawn;
 
 use std::sync::OnceLock;
 use std::sync::mpsc;

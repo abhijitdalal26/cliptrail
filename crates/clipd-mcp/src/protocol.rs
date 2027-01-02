@@ -233,6 +233,27 @@ mod tests {
     }
 
     #[test]
+    fn property_empty_batch_and_notifications_are_distinct() {
+        let store = Store::open_in_memory().unwrap();
+        let ctx = Ctx::store_only(&store);
+        for n in 0..64 {
+            let request = Value::Array(vec![
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+                n
+            ]);
+            let line = format!(" {} {}\n", " ".repeat(n), request);
+            let result = handle(&ctx, &line);
+            if n == 0 {
+                let err = result.unwrap();
+                assert_eq!(err["error"]["code"], INVALID_REQUEST);
+                assert!(err["id"].is_null());
+            } else {
+                assert!(result.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn notifications_have_no_response() {
         let store = Store::open_in_memory().unwrap();
         assert!(

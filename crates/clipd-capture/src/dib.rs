@@ -117,6 +117,7 @@ pub fn dib_to_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     if compression == BI_BITFIELDS
         && header_size > 40
         && data.len().checked_sub(offset) == Some(stride * h + 12)
+        && data[offset..offset + 12] == data[40..52]
     {
         offset += 12;
     }

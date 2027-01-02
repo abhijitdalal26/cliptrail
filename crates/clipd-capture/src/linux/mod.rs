@@ -90,35 +90,13 @@ fn detect() -> Result<Backend> {
     }
 }
 
-/// Variants are held only for their `Drop` (stop + join the thread).
-#[allow(dead_code)]
-enum Inner {
-    X11(Box<x11::Watcher>),
-    Wayland(wayland::Watcher),
-}
-
-/// Running watcher; stops its thread when dropped.
-pub struct Watcher {
-    _inner: Inner,
-}
-
-impl Watcher {
-    pub(crate) fn is_running(&self) -> bool {
-        match &self._inner {
-            Inner::Wayland(w) => w.is_running(),
-            Inner::X11(w) => w.is_running(),
-        }
-    }
-
-    pub fn spawn<F>(on_clip: F) -> Result<Self>
-    where
-        F: Fn(RawClip) + Send + 'static,
-    {
-        let inner = match backend()? {
-            Backend::Wayland => Inner::Wayland(wayland::Watcher::spawn(on_clip)?),
-            Backend::X11 | Backend::XWayland => Inner::X11(Box::new(x11::Watcher::spawn(on_clip)?)),
-        };
-        Ok(Watcher { _inner: inner })
+pub(crate) fn spawn<F>(on_clip: F) -> Result<crate::WatcherHandle>
+where
+    F: Fn(RawClip) + Send + 'static,
+{
+    match backend()? {
+        Backend::Wayland => wayland::spawn(on_clip),
+        Backend::X11 | Backend::XWayland => x11::spawn(on_clip),
     }
 }
 

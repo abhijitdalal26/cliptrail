@@ -1066,6 +1066,101 @@ mod tests {
     }
 
     #[test]
+    fn property_compaction_preserves_winners_across_arrival_orders() {
+        // 409feff: insertion order cannot establish the winning revision.
+        // A stale deletion, tied clocks and a legacy row may arrive anywhere.
+        for seed in 1..=64u32 {
+            let mut state = seed;
+            let mut rows = [
+                ("add", "ClipAdded", Some(100)),
+                ("obsolete", "ClipAdded", Some(80)),
+                ("legacy", "ClipAdded", None),
+                ("winner", "ClipUpdated", Some(110)),
+                ("tie", "ClipUpdated", Some(110)),
+                ("old", "ClipUpdated", Some(85)),
+                ("deleted", "ClipDeleted", Some(90)),
+            ];
+            for i in (1..rows.len()).rev() {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                rows.swap(i, (state >> 16) as usize % (i + 1));
+            }
+            let db = SyncDb::open_in_memory().unwrap();
+            for (id, kind, clock) in rows {
+                let event = env(id);
+                let (seq, inserted) = db.append_revision(&event, "tag", kind, clock, 0).unwrap();
+                assert!(inserted);
+                assert_eq!(
+                    db.append_revision(&event, "tag", kind, clock, 1).unwrap(),
+                    (seq, false)
+                );
+            }
+            let mut cursor = 0;
+            let mut ids = Vec::new();
+            loop {
+                let page = db.envelopes_since(cursor, 1 + seed % 4).unwrap();
+                if page.is_empty() {
+                    break;
+                }
+                for row in page {
+                    assert!(row.seq > cursor, "seed {seed}");
+                    cursor = row.seq;
+                    ids.push(row.env.event_id);
+                }
+            }
+            for required in ["add", "legacy", "winner", "tie", "deleted"] {
+                assert_eq!(
+                    ids.iter().filter(|id| id.as_str() == required).count(),
+                    1,
+                    "seed {seed}: {ids:?}"
+                );
+            }
+            db.block_tags(std::iter::once("tag".to_owned())).unwrap();
+            assert!(db.envelopes_since(0, 10).unwrap().is_empty(), "seed {seed}");
+        }
+    }
+
+    #[cfg(feature = "hub")]
+    #[test]
+    fn property_enrollment_preserves_prior_devices_and_scopes_new_history() {
+        // 409feff: no pairing should recover previously retired history.
+        // Compare each device to the live set at its own enrollment.
+        let db = SyncDb::open_in_memory().unwrap();
+        let mut live = std::collections::HashSet::new();
+        for n in 0..32 {
+            let tag = format!("tag-{n}");
+            db.append_test_revision(&env(&tag), &tag, "ClipAdded", n)
+                .unwrap();
+            live.insert(tag);
+        }
+        let mut devices = Vec::new();
+        for n in 0..12 {
+            let phone = DeviceRow {
+                id: format!("phone-{n}"),
+                name: "phone".into(),
+                platform: "android".into(),
+                paired_at: n,
+                revoked_at: None,
+                last_seen: None,
+                is_self: false,
+            };
+            for offset in 0..3 {
+                live.remove(&format!("tag-{}", (n * 3 + offset) * 13 % 32));
+            }
+            db.enroll_device(&phone, b"token", &live).unwrap();
+            devices.push((phone.id, live.clone()));
+            for (id, allowed) in &devices {
+                let actual = db
+                    .envelopes_for(Some(id), 0, 64)
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.env.event_id)
+                    .collect::<std::collections::HashSet<_>>();
+                assert_eq!(&actual, allowed, "generation {n}, device {id}");
+            }
+        }
+    }
+
+    #[test]
     fn reversed_event_revisions_keep_winners_and_ties() {
         let db = SyncDb::open_in_memory().unwrap();
         for (id, kind, revision) in [

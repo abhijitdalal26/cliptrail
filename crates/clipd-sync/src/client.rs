@@ -14,8 +14,9 @@
 //! space's relays take over ([`crate::relay_link`]); once the hub answers
 //! again they go back to standby.
 
+use crate::transport::{blocking, error_message, lock};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -70,26 +71,7 @@ pub struct PairOutcome {
 }
 
 fn http() -> Result<reqwest::Client> {
-    crate::relay_link::http_builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .context("build HTTP client")
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|_| anyhow!("sync worker panicked"))?
-}
-
-async fn error_message(resp: reqwest::Response) -> String {
-    let status = resp.status();
-    let body = resp.bytes().await.unwrap_or_default();
-    serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
-        .unwrap_or_else(|| format!("HTTP {status}"))
+    crate::transport::http(CONNECT_TIMEOUT, REQUEST_TIMEOUT)
 }
 
 /// Pair this data dir with the hub in a `cliptrail://pair?...` link.
@@ -142,7 +124,7 @@ pub async fn pair(
                 found = Some((host.clone(), resp));
                 break;
             }
-            Ok(r) => bail!("the hub refused pairing: {}", error_message(r).await),
+            Ok(r) => bail!("the hub refused pairing: {}", error_message(r, None).await),
             Err(e) => {
                 tracing::debug!(%host, "pair attempt failed: {e}");
                 last_err = anyhow!(
@@ -289,10 +271,6 @@ struct Shared {
     hub_up: watch::Sender<bool>,
     /// Serializes applying events from the hub and from relays.
     apply_lock: Arc<Mutex<()>>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A running client loop.
@@ -481,7 +459,7 @@ impl ClientHandle {
         )
         .await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            let msg = error_message(resp).await;
+            let msg = error_message(resp, None).await;
             // Hubs from before v0.1.6 don't know the route: no JSON error.
             if msg.starts_with("HTTP ") {
                 bail!("update ClipTrail on your computer to get files from it");
@@ -621,7 +599,7 @@ async fn send(
         .await
         .with_context(|| format!("hub at {host} unreachable"))?;
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        let msg = error_message(resp).await;
+        let msg = error_message(resp, None).await;
         if msg.contains("clock") {
             bail!("hub refused the request: {msg} (check the clocks of both devices)");
         }
@@ -632,7 +610,7 @@ async fn send(
 
 async fn expect_ok(resp: reqwest::Response, what: &str) -> Result<Vec<u8>> {
     if !resp.status().is_success() {
-        bail!("{what} failed: {}", error_message(resp).await);
+        bail!("{what} failed: {}", error_message(resp, None).await);
     }
     Ok(resp.bytes().await.context(what.to_owned())?.to_vec())
 }

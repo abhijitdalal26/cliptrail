@@ -18,6 +18,9 @@ pub mod dropfiles;
 pub mod targets;
 pub mod urilist;
 
+#[cfg(test)]
+mod properties;
+
 #[cfg(any(windows, target_os = "macos", test))]
 mod snapshot;
 
@@ -36,27 +39,8 @@ mod windows;
 use anyhow::Result;
 use clipd_core::RawClip;
 
-/// Running watcher. Dropping it (or calling `stop`) stops the thread.
-pub struct WatcherHandle {
-    #[cfg(windows)]
-    _inner: windows::Watcher,
-    #[cfg(target_os = "linux")]
-    _inner: linux::Watcher,
-    #[cfg(target_os = "macos")]
-    _inner: macos::Watcher,
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    _private: (),
-}
-
-impl WatcherHandle {
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    pub fn is_running(&self) -> bool {
-        self._inner.is_running()
-    }
-
-    /// Stop the watcher and wait for its thread to exit.
-    pub fn stop(self) {}
-}
+mod lifecycle;
+pub use lifecycle::WatcherHandle;
 
 /// Start watching the system clipboard on a background thread. `on_clip`
 /// is called once per clipboard change (never for changes made by a
@@ -67,21 +51,15 @@ where
 {
     #[cfg(windows)]
     {
-        Ok(WatcherHandle {
-            _inner: windows::Watcher::spawn(on_clip)?,
-        })
+        windows::spawn(on_clip)
     }
     #[cfg(target_os = "linux")]
     {
-        Ok(WatcherHandle {
-            _inner: linux::Watcher::spawn(on_clip)?,
-        })
+        linux::spawn(on_clip)
     }
     #[cfg(target_os = "macos")]
     {
-        Ok(WatcherHandle {
-            _inner: macos::Watcher::spawn(on_clip)?,
-        })
+        macos::spawn(on_clip)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {

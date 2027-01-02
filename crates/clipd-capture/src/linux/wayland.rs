@@ -10,7 +10,6 @@
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -55,56 +54,24 @@ fn read_limited<R: Read + Send + 'static>(mut pipe: R) -> Option<Vec<u8>> {
     }
 }
 
-pub(super) struct Watcher {
-    cancel: CancelHandle,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Watcher {
-    pub(crate) fn is_running(&self) -> bool {
-        self.thread.as_ref().is_some_and(|t| !t.is_finished())
-    }
-
-    pub fn spawn<F>(on_clip: F) -> Result<Self>
-    where
-        F: Fn(RawClip) + Send + 'static,
-    {
-        let (tx, rx) = mpsc::channel::<std::result::Result<CancelHandle, String>>();
-        let thread = std::thread::Builder::new()
-            .name("clipd-clipboard-watcher".into())
-            .spawn(move || run(on_clip, tx))
-            .context("spawning clipboard watcher thread")?;
-        match rx.recv() {
-            Ok(Ok(cancel)) => Ok(Watcher {
-                cancel,
-                thread: Some(thread),
-            }),
-            Ok(Err(e)) => {
-                let _ = thread.join();
-                Err(anyhow!(e))
-            }
-            Err(_) => {
-                let _ = thread.join();
-                bail!("clipboard watcher thread exited during startup")
-            }
-        }
-    }
-}
-
-impl Drop for Watcher {
-    fn drop(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            self.cancel.cancel();
-            let _ = thread.join();
-        }
-    }
+pub(super) fn spawn<F>(on_clip: F) -> Result<crate::WatcherHandle>
+where
+    F: Fn(RawClip) + Send + 'static,
+{
+    crate::WatcherHandle::start(
+        move |ready| run(on_clip, ready),
+        |cancel| {
+            cancel.cancel();
+            Ok(())
+        },
+    )
 }
 
 /// Mirror of the X11 watcher's debounce window: several copies inside it
 /// collapse to the latest.
 const DEBOUNCE: Duration = Duration::from_millis(75);
 
-fn run<F>(on_clip: F, ready: mpsc::Sender<std::result::Result<CancelHandle, String>>)
+fn run<F>(on_clip: F, ready: crate::lifecycle::Ready<CancelHandle>)
 where
     F: Fn(RawClip) + Send + 'static,
 {
@@ -121,11 +88,11 @@ where
             return;
         }
     };
-    let _ = ready.send(Ok(watcher.cancel_handle()));
+    let cancel = watcher.cancel_handle();
 
     // Pump data-control events on an inner thread; this thread debounces.
     let (tx, rx) = mpsc::channel::<RawContent>();
-    std::thread::Builder::new()
+    if let Err(error) = std::thread::Builder::new()
         .name("clipd-wl-events".into())
         .spawn(move || {
             loop {
@@ -158,7 +125,11 @@ where
                 }
             }
         })
-        .ok();
+    {
+        let _ = ready.send(Err(format!("spawning Wayland event thread: {error}")));
+        return;
+    }
+    let _ = ready.send(Ok(cancel));
 
     // Debounce: report only the latest content after DEBOUNCE of quiet.
     // `recv` delivers queued items even after the sender is gone, so a dead

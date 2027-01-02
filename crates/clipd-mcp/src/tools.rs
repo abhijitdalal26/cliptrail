@@ -68,6 +68,20 @@ fn time_arg(args: &Value, key: &str) -> Result<Option<Millis>> {
     }
 }
 
+#[test]
+fn property_unsigned_limits_never_wrap() {
+    for max in [1, 20, 500, u32::MAX] {
+        for bit in 0..64 {
+            for n in [(1u64 << bit) - 1, 1 << bit, (1u64 << bit) + 1, u64::MAX] {
+                assert_eq!(
+                    u64::from(limit_arg(&serde_json::json!({"limit":n}), 1, max)),
+                    n.max(1).min(u64::from(max))
+                );
+            }
+        }
+    }
+}
+
 fn limit_arg(args: &Value, default: u32, max: u32) -> u32 {
     args.get("limit")
         .and_then(Value::as_u64)

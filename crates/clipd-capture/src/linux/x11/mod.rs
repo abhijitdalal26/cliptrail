@@ -23,7 +23,7 @@ use x11rb::rust_connection::RustConnection;
 
 pub(super) use owner::write;
 pub(super) use paste::{paste_into, remember_foreground};
-pub(super) use watcher::Watcher;
+pub(super) use watcher::spawn;
 
 use super::common::now_ms;
 
