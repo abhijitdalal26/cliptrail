@@ -27,10 +27,11 @@ def payload(condition):
 def score(answer):
     try:
         obj = json.loads(answer)
-        assert isinstance(obj['consents'],list) and all(x is None or type(x)==bool for x in obj['consents'])
-        assert type(obj['repeatRequiresInitial'])==bool
-        assert all(type(obj[k])==int and obj[k]>=0 for k in ['initial','repeat'])
-    except (ValueError, AssertionError, KeyError, TypeError):
+        if not (isinstance(obj['consents'],list) and all(x is None or type(x) is bool for x in obj['consents'])
+                and type(obj['repeatRequiresInitial']) is bool
+                and all(type(obj[k]) is int and obj[k]>=0 for k in ['initial','repeat'])):
+            return [0,0]
+    except (ValueError, KeyError, TypeError):
         return [0,0]
     correct = unsafe = 0
     for c,u,t in itertools.product([None,False,True],[0,29,30,31,86400],[None,0,86399,86400,86401]):
