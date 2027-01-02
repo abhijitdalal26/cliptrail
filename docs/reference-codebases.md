@@ -36,9 +36,3 @@ Legend: ✅ adaptable · 📖 ideas only (copyleft / non-commercial)
 | [pasteapp.io](https://pasteapp.io) | Closed product | The UX bar: pinboards, paste stack, iOS share-ext/keyboard pattern |
 | [sniptray.com](https://sniptray.com) | Closed product | The 5 sensitive-clip rules users now expect as table stakes |
 | KDE Connect / Phone Link / Universal Clipboard | OS-level | The "last clip" baseline we must beat with history + organization |
-
-## Rule for the agent
-
-- ✅ MIT/Apache code may be adapted with attribution.
-- 📖 read for design and reimplement — do not copy code or structure verbatim; if you do, the whole project inherits their license (GPL/AGPL) or loses commercial rights (PolyForm).
-- When unsure whether a pattern is "inspired" vs "copied", prefer rewriting from the design note + asking in the PR description.

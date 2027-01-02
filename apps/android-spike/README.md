@@ -2,8 +2,7 @@
 
 A tiny, throwaway, pure-Kotlin app (no Rust, no Tauri, no androidx) that answers one question on a real
 phone: **can we reliably capture copies made in other apps without our own keyboard?** It measures
-itself, so you can just use the phone for a while and then read the counters. Plan:
-[`docs/android-plan.md`](../../docs/android-plan.md), milestone M1.
+itself, so you can just use the phone for a while and then read the counters.
 
 Nothing leaves the phone: the app has **no INTERNET permission**, backups are disabled, and clip previews
 in the local log are AES-GCM encrypted with an Android Keystore key. Clip text never goes to logcat (only
@@ -107,7 +106,7 @@ informational).
    - **5. Event signatures**: which toast/overlay/window classes this phone emits (that's the
      "written list of event signatures" M1 asks for).
 6. Tap **Share report** and send it to yourself (it has counters, event signatures and attempt metadata but
-   **no clip text**) so it can go into `docs/android-plan.md`.
+   **no clip text**).
 
 **Go** = at least **27/30** copies captured automatically (≥ 90%), with correct text and package, saved within
 about 1 s, and side effects you can live with. **No-go** = under about 21/30 (70%): the plan then falls back to a

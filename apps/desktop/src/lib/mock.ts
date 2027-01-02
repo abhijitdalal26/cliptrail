@@ -307,7 +307,7 @@ const COLORS: [string, string][] = [
 const FILES: string[][] = [
   ["C:\\Users\\abhijit\\Documents\\Proposals\\cliptrail-proposal-v3.pdf"],
   ["C:\\Users\\abhijit\\Pictures\\Screenshots\\Screenshot 2026-10-28 141502.png", "C:\\Users\\abhijit\\Pictures\\Screenshots\\Screenshot 2026-10-28 141533.png", "C:\\Users\\abhijit\\Pictures\\Screenshots\\Screenshot 2026-10-28 141610.png"],
-  ["C:\\Users\\abhijit\\Desktop\\cliptrail\\docs\\system-design.md"],
+  ["C:\\Users\\abhijit\\Desktop\\cliptrail\\docs\\implementation-status.md"],
   ["D:\\Design\\Brand\\logo-mark.svg", "D:\\Design\\Brand\\logo-wordmark.svg"],
   ["C:\\Users\\abhijit\\Downloads\\invoice-2026-10.xlsx"],
 ];

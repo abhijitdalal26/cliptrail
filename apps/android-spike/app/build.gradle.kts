@@ -9,7 +9,7 @@ android {
     defaultConfig {
         applicationId = "dev.cliptrail.spike"
         minSdk = 29
-        // Stay below 37: Android 17's local-network permission (docs/android-plan.md 4.8).
+        // Stay below 37: Android 17's local-network permission.
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0-spike"

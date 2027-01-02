@@ -30,7 +30,7 @@ android {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "dev.cliptrail.app"
         minSdk = 29
-        // Stay below 37: Android 17 local-network permission (docs/android-plan.md 4.8).
+        // Stay below 37: Android 17 local-network permission.
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
