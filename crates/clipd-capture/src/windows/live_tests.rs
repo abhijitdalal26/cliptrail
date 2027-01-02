@@ -277,32 +277,54 @@ fn paste_into_other_process_text_box() {
     let _restore = Restore::capture();
     let title = unique("target");
     let out = std::env::temp_dir().join(format!("{title}.txt"));
-    let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; \
-         $f = New-Object Windows.Forms.Form; $f.Text = '{title}'; \
-         $t = New-Object Windows.Forms.TextBox; $t.Multiline = $true; $t.Dock = 'Fill'; \
-         $f.Controls.Add($t); $f.Add_Shown({{ $f.Activate(); $t.Focus() }}); \
-         $tm = New-Object Windows.Forms.Timer; $tm.Interval = 9000; \
-         $tm.Add_Tick({{ [IO.File]::WriteAllText('{}', $t.Text); $f.Close() }}); $tm.Start(); \
-         [Windows.Forms.Application]::Run($f)",
-        out.display()
-    );
+    // Advertise the title only once the control is ready. A cold WinForms
+    // launch must not consume any of the paste observation window.
+    let script = r#"
+        $ErrorActionPreference = 'Stop'
+        Add-Type -AssemblyName System.Windows.Forms
+        $f = New-Object Windows.Forms.Form
+        $t = New-Object Windows.Forms.TextBox
+        $t.Multiline = $true
+        $t.Dock = 'Fill'
+        $f.Controls.Add($t)
+        $tm = New-Object Windows.Forms.Timer
+        $tm.Interval = 9000
+        $tm.Add_Tick({
+            [IO.File]::WriteAllText($env:CT_TEST_OUTPUT, $t.Text)
+            $f.Close()
+        })
+        $f.Add_Shown({
+            $f.Activate()
+            [void]$t.Focus()
+            $f.Text = $env:CT_TEST_TITLE
+            $tm.Start()
+        })
+        [Windows.Forms.Application]::Run($f)
+    "#;
     let mut child = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-STA", "-Command", &script])
+        .env("CT_TEST_TITLE", &title)
+        .env("CT_TEST_OUTPUT", &out)
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
         .spawn()
         .unwrap();
 
     let wtitle = super::wide(&title);
-    let mut hwnd = std::ptr::null_mut();
-    for _ in 0..200 {
-        hwnd = unsafe { FindWindowW(std::ptr::null(), wtitle.as_ptr()) };
+    let started = Instant::now();
+    let hwnd = loop {
+        let hwnd = unsafe { FindWindowW(std::ptr::null(), wtitle.as_ptr()) };
         if !hwnd.is_null() {
-            break;
+            break hwnd;
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("WinForms target exited before it was ready ({status})");
+        }
+        if started.elapsed() >= Duration::from_secs(45) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("WinForms target did not signal readiness in 45s");
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(!hwnd.is_null(), "target window never appeared");
-    std::thread::sleep(Duration::from_millis(800));
+    };
 
     // Push focus elsewhere (the taskbar) to make the refocus non-trivial.
     unsafe {
