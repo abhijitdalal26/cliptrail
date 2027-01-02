@@ -42,39 +42,71 @@ fn parse(s: &str) -> Result<Shortcut, String> {
     Shortcut::from_str(s).map_err(|_| format!("“{s}” isn't a valid shortcut"))
 }
 
-/// At launch: register the hotkeys, or as many as possible. A dashboard
-/// hotkey owned by another app must not cost the user the picker hotkey.
-/// The error (if any) is kept for the UI.
+/// Saved bindings can become unavailable between sessions. Keep every
+/// working binding and report the failures together in Settings.
 pub fn apply_at_launch(app: &AppHandle, s: &Settings) {
-    let mut result = apply(app, s);
-    let mut base = s.clone();
-    if result.is_err() && s.favorite_slots.iter().any(Option::is_some) {
-        base.favorite_slots = Default::default();
-        if let Err(e) = apply(app, &base) {
-            result = Err(e);
-        } else {
-            result = result.map_err(|e| format!("Favorite shortcuts disabled: {e}"));
-            *lock(&app.state::<AppState>().hotkey_error) = result.err();
-            return;
-        }
+    let gs = app.global_shortcut();
+    let state = app.state::<AppState>();
+    let _ = gs.unregister_all();
+    *lock(&state.hotkeys) = Hotkeys::default();
+    let (active, errors) = launch_bindings(s, |key| gs.register(key).is_ok());
+    *lock(&state.hotkeys) = active;
+    if !errors.is_empty() {
+        tracing::warn!(count = errors.len(), "global shortcuts unavailable");
     }
-    if result.is_err() && s.dashboard_shortcut.is_some() {
-        let picker_only = Settings {
-            dashboard_shortcut: None,
-            ..base
-        };
-        if apply(app, &picker_only).is_ok() {
-            // Keep the original message (it names the dashboard key).
-            result = result.map_err(|e| format!("Dashboard shortcut not set: {e}"));
-        }
-    }
-    if let Err(e) = &result {
-        tracing::warn!("global shortcut not registered: {e}");
-    }
-    *lock(&app.state::<AppState>().hotkey_error) = result.err();
+    *lock(&state.hotkey_error) = (!errors.is_empty()).then(|| errors.join(". "));
 }
 
 const SLOT_KEYS: [&str; 3] = ["Ctrl+Alt+Shift+1", "Ctrl+Alt+Shift+2", "Ctrl+Alt+Shift+3"];
+
+fn launch_bindings(
+    s: &Settings,
+    mut register: impl FnMut(Shortcut) -> bool,
+) -> (Hotkeys, Vec<String>) {
+    let mut errors = Vec::new();
+    let mut claimed = Vec::new();
+    let mut bind = |label: &str, name: &str| {
+        let Ok(key) = parse(name) else {
+            errors.push(format!("{label}: invalid shortcut"));
+            return None;
+        };
+        // Reserve a higher-priority combination even if registration fails.
+        // A picker press must never unexpectedly copy a favorite.
+        if claimed.contains(&key) {
+            errors.push(format!(
+                "{label}: {name} conflicts with a ClipTrail shortcut"
+            ));
+            return None;
+        }
+        claimed.push(key);
+        if !register(key) {
+            errors.push(format!("{label}: {name} is unavailable"));
+            return None;
+        }
+        Some(key)
+    };
+    let picker = bind("Picker", &s.picker_shortcut);
+    let dashboard = s
+        .dashboard_shortcut
+        .as_deref()
+        .and_then(|name| bind("Dashboard", name));
+    let mut favorites = Vec::new();
+    for (i, (name, id)) in SLOT_KEYS.into_iter().zip(&s.favorite_slots).enumerate() {
+        if let Some(id) = id
+            && let Some(key) = bind(&format!("Favorite {}", i + 1), name)
+        {
+            favorites.push((key, id.clone()));
+        }
+    }
+    (
+        Hotkeys {
+            picker,
+            dashboard,
+            favorites,
+        },
+        errors,
+    )
+}
 
 fn favorite_keys(
     s: &Settings,
@@ -151,6 +183,52 @@ pub fn suspend(app: &AppHandle, suspended: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_bindings_leave_other_actions_and_slot_numbers_intact() {
+        let s = Settings {
+            favorite_slots: ["first", "second", "third"].map(|id| Some(id.into())),
+            ..Settings::default()
+        };
+        let picker = parse(&s.picker_shortcut).unwrap();
+        let dashboard = parse(s.dashboard_shortcut.as_deref().unwrap()).unwrap();
+        let [first, second, third] = SLOT_KEYS.map(|key| parse(key).unwrap());
+        for unavailable in [picker, dashboard, first, second, third] {
+            let (active, errors) = launch_bindings(&s, |key| key != unavailable);
+            assert_eq!(errors.len(), 1);
+            assert_eq!(active.picker, (picker != unavailable).then_some(picker));
+            assert_eq!(
+                active.dashboard,
+                (dashboard != unavailable).then_some(dashboard)
+            );
+            let expected = [(first, "first"), (second, "second"), (third, "third")]
+                .into_iter()
+                .filter(|(key, _)| *key != unavailable)
+                .map(|(key, id)| (key, id.to_owned()))
+                .collect::<Vec<_>>();
+            assert_eq!(active.favorites, expected);
+        }
+    }
+
+    #[test]
+    fn failed_picker_cannot_fall_through_to_duplicate_favorite() {
+        let s = Settings {
+            picker_shortcut: "Shift+Ctrl+Alt+1".into(),
+            dashboard_shortcut: Some("invalid key".into()),
+            favorite_slots: [Some("private-id".into()), None, Some("third".into())],
+            ..Settings::default()
+        };
+        let mut attempts = Vec::new();
+        let (active, errors) = launch_bindings(&s, |key| {
+            attempts.push(key);
+            attempts.len() > 1
+        });
+        let [first, _, third] = SLOT_KEYS.map(|key| parse(key).unwrap());
+        assert_eq!(attempts, [first, third]);
+        assert_eq!(active.favorites, vec![(third, "third".into())]);
+        assert_eq!(errors.len(), 3);
+        assert!(errors.iter().all(|e| !e.contains("private-id")));
+    }
 
     #[test]
     fn empty_slots_do_not_shift_keys_or_claim_shortcuts() {

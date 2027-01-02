@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pasteTarget, shouldHandleKey, nearEnd, createPasteSession, pickerQuery } from "../src/picker/intent.ts";
+import { pasteTarget, pickerCommand, shouldHandleKey, nearEnd, createPasteSession, pickerQuery } from "../src/picker/intent.ts";
 
 test("picker combines last device, collection, current kind and search with no per-row fetch", () => {
   const rows = Array.from({length:10000}, (_,i) => ({
@@ -63,4 +63,58 @@ test("pointer scrolling within five rows of the picker end requests another page
   assert.equal(nearEnd(60, 54), false);
   assert.equal(nearEnd(60, 55), true);
   assert.equal(nearEnd(0, -1), false);
+});
+
+const ctrl = { ctrlKey: true };
+const shift = { shiftKey: true };
+const alt = { altKey: true };
+const command = (key, modifiers = {}, menu = "closed", end = true) =>
+  pickerCommand({ key, ...modifiers }, menu, end);
+
+test("cycle kinds in both directions, with or without Ctrl, even from actions", () => {
+  for (const mod of [{}, ctrl, { metaKey: true }]) {
+    assert.equal(command("Tab", mod), "nextKind");
+    assert.equal(command("Tab", { ...mod, ...shift }, "open"), "previousKind");
+  }
+  assert.equal(command("Tab", alt), null);
+  assert.equal(command("Tab", { ...ctrl, repeat: true }), null);
+});
+
+test("only deliberate paste chords trigger writes", () => {
+  assert.equal(command("Enter"), "paste");
+  assert.equal(command("Enter", shift), "plain");
+  assert.equal(command("Enter", alt), "original");
+  assert.equal(command("Enter", ctrl), "actions");
+  assert.equal(command("Enter", { ...ctrl, ...shift }), "queue");
+  assert.equal(command("9", ctrl), 9);
+  assert.equal(command("!", { ...ctrl, ...shift, code: "Digit1" }), 1);
+  for (const mod of [{ ...alt, ...ctrl }, { ...alt, ...shift }, { ...ctrl, metaKey: true },
+    { ...ctrl, getModifierState: k => k === "AltGraph" }]) {
+    for (const key of ["Enter", "1", "p", "f", "d", "Tab"]) assert.equal(command(key, mod), null);
+  }
+});
+
+test("action list never passes through paste keys while loading or open", () => {
+  for (const state of ["loading", "open"]) {
+    assert.equal(command("Enter", {}, state), state === "open" ? "apply" : null);
+    for (const mod of [ctrl, shift, alt, { ...ctrl, ...shift }]) assert.equal(command("Enter", mod, state), null);
+    assert.equal(command("1", ctrl, state), null);
+    assert.equal(command("Escape", {}, state), "back");
+    assert.equal(command("ArrowLeft", {}, state), "back");
+  }
+  assert.equal(command("ArrowDown", {}, "open"), "nextAction");
+  assert.equal(command("ArrowUp", {}, "open"), "previousAction");
+});
+
+test("editing search preserves caret movement and selection", () => {
+  assert.equal(command("ArrowRight", {}, "closed", false), null);
+  assert.equal(command("ArrowRight"), "actions");
+  for (const key of ["ArrowRight", "ArrowUp", "PageDown"]) {
+    assert.equal(command(key, shift), null);
+    assert.equal(command(key, ctrl), null);
+  }
+  assert.equal(command("F", ctrl), "filters");
+  assert.equal(command("p", ctrl), "pin");
+  assert.equal(command("d", ctrl), "dashboard");
+  assert.equal(command("Escape"), "escape");
 });

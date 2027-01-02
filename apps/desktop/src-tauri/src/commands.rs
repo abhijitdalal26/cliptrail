@@ -1183,6 +1183,8 @@ pub async fn update_settings(
     settings: serde_json::Value,
 ) -> CmdResult<SettingsView> {
     let state = app.state::<AppState>();
+    #[cfg(desktop)]
+    let mut restoring = false;
     let (old, new) = state.change_settings(
         |s| s.patch(settings),
         |before, after| {
@@ -1191,6 +1193,13 @@ pub async fn update_settings(
                 || before.dashboard_shortcut != after.dashboard_shortcut
                 || before.favorite_slots != after.favorite_slots
             {
+                // change_settings invokes us again with the saved settings
+                // on failure. Some bindings may already have been unavailable.
+                if restoring {
+                    shortcuts::apply_at_launch(&app, after);
+                    return Ok(());
+                }
+                restoring = true;
                 return shortcuts::apply(&app, after);
             }
             #[cfg(mobile)]

@@ -26,7 +26,41 @@ export function pasteTarget(
 
 export function shouldHandleKey(e: KeyboardEvent): boolean {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return false;
+  // AltGr commonly arrives as Ctrl+Alt. Leave it and OS chords to the host.
+  if (e.getModifierState?.("AltGraph") || (e.ctrlKey && e.metaKey)) return false;
+  if (e.altKey) return !e.repeat && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "Enter";
   return !e.repeat || ["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(e.key);
+}
+
+export function pickerCommand(e: KeyboardEvent, menu: "closed" | "loading" | "open", caretAtEnd: boolean) {
+  if (!shouldHandleKey(e)) return null;
+  const mod = e.ctrlKey || e.metaKey;
+  const plain = !mod && !e.shiftKey && !e.altKey;
+  if (mod && !e.shiftKey && e.key.toLowerCase() === "f") return "filters";
+  if (e.key === "Tab") return e.shiftKey ? "previousKind" : "nextKind";
+  if (menu !== "closed") {
+    if (plain && (e.key === "Escape" || e.key === "ArrowLeft")) return "back";
+    if (!plain || menu === "loading") return null;
+    if (e.key === "ArrowUp") return "previousAction";
+    if (e.key === "ArrowDown") return "nextAction";
+    return e.key === "Enter" ? "apply" : null;
+  }
+  if (e.key === "Enter") {
+    if (mod) return e.shiftKey ? "queue" : "actions";
+    return e.altKey ? "original" : e.shiftKey ? "plain" : "paste";
+  }
+  if (mod) {
+    if (/^[1-9]$/.test(e.key)) return Number(e.key);
+    // Shift+1 produces "!" on US keyboards.
+    if (e.shiftKey && /^Digit[1-9]$/.test(e.code)) return Number(e.code.slice(-1));
+    if (!e.shiftKey && e.key.toLowerCase() === "p") return "pin";
+    if (!e.shiftKey && e.key.toLowerCase() === "d") return "dashboard";
+  }
+  if (!plain) return null;
+  if (e.key === "ArrowRight" && caretAtEnd) return "actions";
+  if (e.key === "Escape") return "escape";
+  if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "PageDown" || e.key === "PageUp") return e.key;
+  return null;
 }
 
 export function nearEnd(count: number, lastVisible: number): boolean {

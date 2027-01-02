@@ -57,14 +57,14 @@ pub fn spawn(app: AppHandle) {
             #[cfg(desktop)]
             let mut previous_error = None;
             #[cfg(desktop)]
-            let mut last_tick = std::time::SystemTime::now();
+            let mut last_tick = wake_sample();
             let mut tick = 0u32;
             loop {
                 #[cfg(desktop)]
                 {
                     crate::session::check_idle(&app);
-                    let now = std::time::SystemTime::now();
-                    let resumed = delayed(last_tick, now);
+                    let now = wake_sample();
+                    let resumed = resumed_since(last_tick, now);
                     // A Win32 listener can exit between wake events. start_watcher
                     // serializes restarts and leaves a running thread untouched.
                     if (cfg!(windows) || resumed) && app.state::<AppState>().pipeline().is_ok() {
@@ -172,6 +172,33 @@ pub fn apply_retention(app: &AppHandle) {
     }
 }
 
+// Windows waits can exclude time spent asleep. Compare clocks on the
+// existing maintenance tick so a short suspend needs no extra wakeups.
+#[cfg(desktop)]
+type WakeSample = (std::time::SystemTime, Duration);
+
+#[cfg(desktop)]
+fn wake_sample() -> WakeSample {
+    #[cfg(windows)]
+    let asleep = {
+        use windows::Win32::System::WindowsProgramming::{
+            QueryInterruptTimePrecise, QueryUnbiasedInterruptTimePrecise,
+        };
+        // SAFETY: both parameterless Windows 10+ APIs return 100ns ticks.
+        let total = unsafe { QueryInterruptTimePrecise() };
+        let active = unsafe { QueryUnbiasedInterruptTimePrecise() };
+        Duration::from_millis(total.saturating_sub(active) / 10_000)
+    };
+    #[cfg(not(windows))]
+    let asleep = Duration::ZERO;
+    (std::time::SystemTime::now(), asleep)
+}
+
+#[cfg(desktop)]
+fn resumed_since(previous: WakeSample, now: WakeSample) -> bool {
+    now.1.saturating_sub(previous.1) >= Duration::from_secs(2) || delayed(previous.0, now.0)
+}
+
 #[cfg(desktop)]
 fn delayed(previous: std::time::SystemTime, now: std::time::SystemTime) -> bool {
     now.duration_since(previous)
@@ -186,4 +213,17 @@ fn resume_detects_long_gaps_without_retriggering_on_normal_ticks() {
     assert!(delayed(start, awake));
     assert!(!delayed(awake, awake + TICK));
     assert!(!delayed(awake, start));
+    let baseline = Duration::from_secs(3600);
+    for seconds in 2..=40 {
+        let slept = Duration::from_secs(seconds);
+        let after = (start + TICK + slept, baseline + slept);
+        assert!(resumed_since((start, baseline), after));
+        assert!(!resumed_since(after, (after.0 + TICK, after.1)));
+        assert!(resumed_since((awake, baseline), after)); // clock rolled back
+    }
+    assert!(!resumed_since(
+        (start, baseline),
+        (start + TICK, Duration::ZERO)
+    ));
+    assert!(!resumed_since(wake_sample(), wake_sample()));
 }

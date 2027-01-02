@@ -28,11 +28,11 @@ import { useScrollAnchor } from "../lib/useScrollAnchor";
 import { Kbd, KindTile } from "../components/ui";
 import { Toasts } from "../components/Toasts";
 import { MatchExcerpt } from "../components/MatchExcerpt";
-import { createPasteSession, nearEnd, pasteTarget, pickerQuery, shouldHandleKey, type Scope } from "./intent";
+import { createPasteSession, nearEnd, pasteTarget, pickerQuery, pickerCommand, type Scope } from "./intent";
 
 /** The action list opened with Ctrl+Enter / right arrow on the selected clip. */
 interface ActionMenuState {
-  id: string;
+  clip: ClipSummary;
   actions: Transform[];
   /** Transformed text per action, filled in as it arrives. */
   previews: Partial<Record<Transform, string>>;
@@ -150,7 +150,31 @@ function PickerPanel({ mode }: { mode: Mode }) {
   const ready = !waiting && !clips.error;
   const selIndex = items.findIndex((c) => c.id === selectedId);
   const selected = pasteTarget(clips, search, debounced, selectedId);
-  const menu = menuState && selected?.id === menuState.id ? menuState : null;
+  const menu = menuState && selected === menuState.clip ? menuState : null;
+  const menuClip = menu?.clip;
+  useEffect(() => {
+    if (!menuClip) return;
+    let active = true;
+    void api.clipActions(menuClip.id).then((actions) => {
+      if (!active) return;
+      if (!actions.length) {
+        setMenu(null);
+        toast("No actions for this clip");
+        return;
+      }
+      setMenu((m) => m?.clip === menuClip ? { ...m, actions } : m);
+      for (const t of actions) {
+        void api.transformClip(menuClip.id, t).then((text) => {
+          if (active) setMenu((m) => m?.clip === menuClip ? { ...m, previews: { ...m.previews, [t]: text } } : m);
+        }).catch(() => undefined);
+      }
+    }).catch((e) => {
+      if (!active) return;
+      setMenu(null);
+      toast({ message: errorMessage(e), tone: "error" });
+    });
+    return () => { active = false; };
+  }, [menuClip]);
 
   useEffect(() => {
     if (!filters) return;
@@ -186,7 +210,7 @@ function PickerPanel({ mode }: { mode: Mode }) {
     inputRef.current?.focus();
   }, []);
 
-  const refresh = useEvent(() => void clips.refresh());
+  const refresh = useEvent(() => { setMenu(null); void clips.refresh(); });
   useEffect(() => {
     const b = onClipsChanged(refresh);
     const focus = () => inputRef.current?.focus();
@@ -279,98 +303,65 @@ function PickerPanel({ mode }: { mode: Mode }) {
     }
   });
 
-  const openMenu = useEvent(async () => {
-    const c = selected;
-    if (!c) return;
-    const none = () => toast("No actions for this clip");
-    if (c.masked || c.kind === "sensitive" || c.kind === "image" || c.kind === "file") return none();
-    try {
-      const actions = await api.clipActions(c.id);
-      if (actions.length === 0) return none();
-      setMenu({ id: c.id, actions, previews: {}, sel: 0 });
-      for (const t of actions) {
-        void api
-          .transformClip(c.id, t)
-          .then((text) => setMenu((m) => (m && m.id === c.id ? { ...m, previews: { ...m.previews, [t]: text } } : m)))
-          .catch(() => undefined);
-      }
-    } catch (e) {
-      toast({ message: errorMessage(e), tone: "error" });
-    }
-  });
-
   const onKey = (e: React.KeyboardEvent) => {
-    if (!shouldHandleKey(e.nativeEvent)) return;
-    const mod = e.ctrlKey || e.metaKey;
-    if ((mod && e.key.toLowerCase() === "f") || (filters && e.key === "Escape")) {
+    const input = inputRef.current;
+    const caretAtEnd = !!input && input.selectionStart === input.value.length && input.selectionEnd === input.value.length;
+    const command = pickerCommand(e.nativeEvent, menu ? menu.actions.length ? "open" : "loading" : "closed", caretAtEnd);
+    if (command === "filters" || (filters && command === "escape")) {
       e.preventDefault();
       return toggleFilters();
     }
-    if (e.target !== inputRef.current) return;
-    if (menu) {
-      const n = menu.actions.length;
-      const move = (d: number) => setMenu({ ...menu, sel: (menu.sel + d + n) % n });
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        return move(1);
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        return move(-1);
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        return void paste(selected, false, menu.actions[menu.sel]);
-      } else if (e.key === "Escape" || e.key === "ArrowLeft") {
-        e.preventDefault();
-        return setMenu(null);
-      }
+    if (e.target !== input || command == null) return;
+    e.preventDefault();
+    if (typeof command === "number") {
+      return void paste(pasteTarget(clips, search, debounced, selectedId, command), e.shiftKey);
     }
-    if (mod && e.shiftKey && e.key === "Enter") {
-      e.preventDefault();
-      return void pasteNext();
-    }
-    const input = inputRef.current;
-    const caretAtEnd = !!input && input.selectionStart === input.value.length && input.selectionEnd === input.value.length;
-    if ((mod && e.key === "Enter") || (e.key === "ArrowRight" && !e.shiftKey && !mod && caretAtEnd)) {
-      e.preventDefault();
-      void openMenu();
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      go(selIndex + 1);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      go(selIndex - 1);
-    } else if (e.key === "PageDown") {
-      e.preventDefault();
-      go(selIndex + 7);
-    } else if (e.key === "PageUp") {
-      e.preventDefault();
-      go(selIndex - 7);
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      void paste(selected, e.shiftKey, undefined, e.altKey);
-    } else if (e.key === "Tab") {
-      e.preventDefault();
-      switchTab(tab + (e.shiftKey ? -1 : 1));
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      if (search) {
-        setSearch("");
-        setSelectedId(null);
-        v.scrollToOffset(0);
+    switch (command) {
+      case "previousKind": return switchTab(tab - 1);
+      case "nextKind": return switchTab(tab + 1);
+      case "back": return setMenu(null);
+      case "previousAction":
+      case "nextAction":
+        if (menu) {
+          const n = menu.actions.length;
+          const delta = command === "nextAction" ? 1 : -1;
+          setMenu({ ...menu, sel: (menu.sel + delta + n) % n });
+        }
+        return;
+      case "apply":
+        if (menu) void paste(selected, false, menu.actions[menu.sel]);
+        return;
+      case "queue": return void pasteNext();
+      case "actions":
+        if (!selected) return;
+        if (selected.masked || ["sensitive", "image", "file"].includes(selected.kind)) {
+          toast("No actions for this clip");
+          return;
+        }
+        setMenu({ clip: selected, actions: [], previews: {}, sel: 0 });
+        return;
+      case "ArrowDown": return go(selIndex + 1);
+      case "ArrowUp": return go(selIndex - 1);
+      case "PageDown": return go(selIndex + 7);
+      case "PageUp": return go(selIndex - 7);
+      case "paste":
+      case "plain":
+      case "original": return void paste(selected, command === "plain", undefined, command === "original");
+      case "escape":
+        if (search) {
+          setSearch("");
+          setSelectedId(null);
+          v.scrollToOffset(0);
+        } else void api.hidePicker();
+        return;
+      case "pin": {
+        if (!selected || (selected.masked && !selected.pinned)) return;
+        const pinned = !selected.pinned;
+        clips.patch(selected.id, { pinned });
+        void api.setPinned(selected.id, pinned).catch(() => clips.patch(selected.id, { pinned: !pinned }));
+        return;
       }
-      else void api.hidePicker();
-    } else if (mod && /^[1-9]$/.test(e.key)) {
-      e.preventDefault();
-      void paste(pasteTarget(clips, search, debounced, selectedId, Number(e.key)), e.shiftKey);
-    } else if (mod && e.key.toLowerCase() === "p" && selected) {
-      e.preventDefault();
-      if (selected.masked && !selected.pinned) return;
-      const pinned = !selected.pinned;
-      clips.patch(selected.id, { pinned });
-      void api.setPinned(selected.id, pinned).catch(() => clips.patch(selected.id, { pinned: !pinned }));
-    } else if (mod && e.key.toLowerCase() === "d") {
-      e.preventDefault();
-      void api.showDashboard();
+      case "dashboard": return void api.showDashboard();
     }
   };
 
@@ -392,7 +383,7 @@ function PickerPanel({ mode }: { mode: Mode }) {
           aria-label="Search clipboard"
           aria-controls="picker-results"
           aria-expanded
-          aria-keyshortcuts="Control+f Meta+f"
+          aria-keyshortcuts="Control+f Meta+f Tab Shift+Tab Control+Tab Control+Shift+Tab"
           aria-autocomplete="list"
           aria-activedescendant={selected && visibleRows.some((r) => r.index === selIndex) ? `picker-${selected.id}` : undefined}
           value={search}
@@ -464,6 +455,8 @@ function PickerPanel({ mode }: { mode: Mode }) {
           return (
             <button
               key={tb.id}
+              aria-pressed={on}
+              title={`${tb.label} · Ctrl+Tab for next kind, Ctrl+Shift+Tab for previous`}
               tabIndex={-1}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => switchTab(i)}
@@ -519,7 +512,7 @@ function PickerPanel({ mode }: { mode: Mode }) {
                     clip={c}
                     index={vi.index}
                     selected={vi.index === selIndex}
-                    onHover={(i) => ready && setSelectedId(items[i].id)}
+                    onHover={(i) => { if (ready) { setMenu(null); setSelectedId(items[i].id); } }}
                     onPick={(i, plain) => void paste(items[i], plain)}
                   />
                 </div>
@@ -545,8 +538,9 @@ function PickerPanel({ mode }: { mode: Mode }) {
             </button> : <Hint keys={["↵"]} label="Paste" />}
             <Hint keys={["⇧", "↵"]} label="Plain text" />
             <Hint keys={[isMac ? "⌘" : "Ctrl", "↵"]} label="Actions" />
-            <Hint keys={[isMac ? "⌘" : "Ctrl", "1–9"]} label="Quick paste" />
-            <Hint keys={["Tab"]} label="Kind" />
+            <span className="flex shrink-0 items-center gap-1" title="Tab or Ctrl+Tab for next kind · Shift+Tab or Ctrl+Shift+Tab for previous">
+              Kind <Kbd>Ctrl+Tab →</Kbd><Kbd>Ctrl+Shift+Tab ←</Kbd>
+            </span>
             <span className="flex-1" />
             <Hint keys={["Esc"]} label="Close" />
           </>
@@ -597,6 +591,7 @@ function ActionMenu({
           <Kbd>←</Kbd> back
         </span>
       </div>
+      {!menu.actions.length && <div role="status" className="px-2.5 py-2 text-xs">Loading actions…</div>}
       {menu.actions.map((t, i) => {
         const m = ACTION_META[t];
         const Icon = m.icon;

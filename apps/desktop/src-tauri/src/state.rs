@@ -329,7 +329,7 @@ impl Core {
     pub fn change_settings(
         &self,
         change: impl FnOnce(&mut Settings) -> Result<(), String>,
-        apply: impl Fn(&Settings, &Settings) -> Result<(), String>,
+        mut apply: impl FnMut(&Settings, &Settings) -> Result<(), String>,
     ) -> Result<(Settings, Settings), String> {
         let mut current = lock(&self.settings);
         self.verify_settings(&current)?;
