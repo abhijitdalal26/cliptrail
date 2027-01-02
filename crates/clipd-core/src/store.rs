@@ -337,6 +337,23 @@ const BUMP_SET: &str = "last_seen_at = ?2, \
 /// behind an `Arc`.
 pub struct Store {
     conn: Mutex<Connection>,
+    stats_cache: Mutex<Option<StatsSnapshot>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SearchPlan {
+    Adaptive,
+    Indexed,
+    #[cfg(test)]
+    Scan,
+}
+
+struct StatsSnapshot {
+    local: u64,
+    external: i64,
+    measured: Millis,
+    until: Millis,
+    value: Stats,
 }
 
 impl Store {
@@ -371,6 +388,13 @@ impl Store {
                 let Ok(value) = ctx.get_raw(1).as_str() else {
                     return Ok(false);
                 };
+                // A byte-exact hit also satisfies the case-insensitive matcher.
+                // On misses retain the full Unicode case folding path.
+                if let Ok(needle) = ctx.get_raw(0).as_str()
+                    && value.contains(needle)
+                {
+                    return Ok(true);
+                }
                 let matcher = ctx.get_or_create_aux(0, |arg| -> Result<_, BoxError> {
                     Ok(literal(arg.as_str()?)?)
                 })?;
@@ -379,6 +403,7 @@ impl Store {
         )?;
         Ok(Store {
             conn: Mutex::new(conn),
+            stats_cache: Mutex::default(),
         })
     }
 
@@ -690,6 +715,15 @@ impl Store {
     }
 
     fn list_on(conn: &Connection, q: &ListQuery, terms: &[String]) -> Result<Vec<ClipSummary>> {
+        Self::list_plan(conn, q, terms, SearchPlan::Adaptive)
+    }
+
+    fn list_plan(
+        conn: &Connection,
+        q: &ListQuery,
+        terms: &[String],
+        plan: SearchPlan,
+    ) -> Result<Vec<ClipSummary>> {
         let search = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let select = if search.is_some() {
             "c.pk".to_owned()
@@ -789,22 +823,36 @@ impl Store {
             }
             (None, _) => {}
         }
+        let mut sampled = false;
         if let Some(search) = search {
             sql.push_str(" AND c.masked = 0");
             // Use FTS to narrow ordinary queries, including JSON-escaped paths.
             // A shared literal check also rejects hits in JSON punctuation and
             // handles short strings, for which there is no trigram.
-            if search.chars().count() >= 3 && !search.contains('\0') {
-                sql.push_str(" AND c.pk IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ? UNION ALL SELECT clip_pk FROM favorite_aliases WHERE ct_contains(?,name))");
-                let json = serde_json::to_string(search)?;
-                let escaped = &json[1..json.len() - 1];
-                let mut phrase = fts_phrase(search);
-                if escaped != search {
-                    phrase.push_str(" OR files : ");
-                    phrase.push_str(&fts_phrase(escaped));
+            if search.chars().take(3).count() == 3 && !search.contains('\0') {
+                // An FTS posting probe avoids scanning any bodies for rare terms.
+                // Its result only selects a plan. It never controls visibility.
+                sampled = plan == SearchPlan::Adaptive && terms.is_empty() && q.before.is_none()
+                    && conn.query_row("SELECT EXISTS(SELECT 1 FROM clips_fts WHERE clips_fts MATCH ?1 LIMIT 1 OFFSET 256)",
+                        [fts_phrase(search)], |r| r.get::<_,bool>(0))?;
+                if sampled {
+                    // Try the newest rows first. A full page is already the correct
+                    // answer. Never return a partial sample for sparse searches.
+                    let limit = q.limit.unwrap_or(DEFAULT_LIST_LIMIT).min(MAX_LIST_LIMIT);
+                    sql.push_str(" AND c.pk IN (SELECT pk FROM clips ORDER BY last_seen_at DESC,id DESC LIMIT ?)");
+                    args.push(Value::Integer(i64::from(limit) * 2));
+                } else if matches!(plan, SearchPlan::Adaptive | SearchPlan::Indexed) {
+                    sql.push_str(" AND c.pk IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ? UNION ALL SELECT clip_pk FROM favorite_aliases WHERE ct_contains(?,name))");
+                    let json = serde_json::to_string(search)?;
+                    let escaped = &json[1..json.len() - 1];
+                    let mut phrase = fts_phrase(search);
+                    if escaped != search {
+                        phrase.push_str(" OR files : ");
+                        phrase.push_str(&fts_phrase(escaped));
+                    }
+                    args.push(Value::Text(phrase));
+                    args.push(Value::Text(search.to_owned()));
                 }
-                args.push(Value::Text(phrase));
-                args.push(Value::Text(search.to_owned()));
             }
             sql.push_str(
                 " AND ((c.pinned=1 AND EXISTS (SELECT 1 FROM favorite_aliases
@@ -829,7 +877,7 @@ impl Store {
                 SELECT {SUMMARY_COLS}, {LOCAL_ALIAS}, c.text FROM hits CROSS JOIN clips c ON hits.pk = c.pk"
             );
         }
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
         let mut rows = stmt.query(params_from_iter(args))?;
         let matcher = search.map(literal).transpose()?;
         let mut out = Vec::new();
@@ -851,6 +899,11 @@ impl Store {
                     .or_else(|| summary.files.iter().find_map(|s| excerpt("files", s, re)));
             }
             out.push(summary);
+        }
+        if sampled && out.len() < limit as usize {
+            drop(rows);
+            drop(stmt);
+            return Self::list_plan(conn, q, terms, SearchPlan::Indexed);
         }
         // Never put the full bodies in an SQLite sort buffer. Match the BINARY
         // ordering of the keyset on the bounded page of summary rows.
@@ -980,7 +1033,44 @@ impl Store {
     }
 
     pub fn stats(&self) -> Result<Stats> {
-        let conn = self.conn();
+        let mut db = self.conn();
+        let tx = db.transaction()?;
+        // total_changes observes writes by this handle, data_version observes
+        // commits by other handles. Both are scoped to a single SQLite connection.
+        let local = tx.total_changes();
+        let external: i64 = tx.query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        let now = crate::now_millis();
+        let mut cache = self.stats_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.as_ref()
+            && entry.local == local
+            && entry.external == external
+            && (entry.measured..entry.until).contains(&now)
+        {
+            return Ok(entry.value.clone());
+        }
+        let value = Self::compute_stats(&tx)?;
+        let until = tx
+            .query_row(
+                "SELECT min(deadline) FROM (
+                SELECT min(expires_at) deadline FROM clips WHERE expires_at > ?1
+                UNION ALL SELECT min(expires_at) FROM trash WHERE expires_at > ?1
+             )",
+                [now],
+                |r| r.get::<_, Option<i64>>(0),
+            )?
+            .unwrap_or(i64::MAX);
+        tx.commit()?;
+        *cache = Some(StatsSnapshot {
+            local,
+            external,
+            measured: now,
+            until,
+            value: value.clone(),
+        });
+        Ok(value)
+    }
+
+    fn compute_stats(conn: &Connection) -> Result<Stats> {
         let total = conn.query_row("SELECT count(*) FROM visible_clips", [], |r| r.get(0))?;
         let pinned = conn.query_row(
             "SELECT count(*) FROM visible_clips WHERE pinned = 1",
@@ -1509,6 +1599,72 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    #[ignore = "manual release profile, synthetic clips"]
+    fn history_profile() {
+        use std::time::Instant;
+        let s = Store::open_in_memory().unwrap();
+        let n: usize = std::env::var("CT_ROWS")
+            .unwrap_or_else(|_| "50000".into())
+            .parse()
+            .unwrap();
+        let start = Instant::now();
+        s.conn().execute_batch("BEGIN").unwrap();
+        for i in 0..n {
+            let id = format!("row{i:08}");
+            let prefix = if i % 1000 == 0 { "rare" } else { "notes" };
+            s.upsert(text_clip(
+                &id,
+                &format!("{prefix} weekly meeting https://example.org/project/{i}"),
+                (i / 10) as i64,
+            ))
+            .unwrap();
+        }
+        s.conn().execute_batch("COMMIT").unwrap();
+        println!("fixture,{n},{}", start.elapsed().as_millis());
+        for term in ["", "weekly", "notes", "rare", "absent", "we"] {
+            let q = ListQuery {
+                search: (!term.is_empty()).then(|| term.into()),
+                limit: Some(50),
+                ..Default::default()
+            };
+            let conn = s.conn();
+            let baseline = Store::list_plan(&conn, &q, &[], SearchPlan::Indexed).unwrap();
+            for (name, plan) in [
+                ("fts", SearchPlan::Indexed),
+                ("scan", SearchPlan::Scan),
+                ("adaptive", SearchPlan::Adaptive),
+            ] {
+                let mut samples = Vec::new();
+                for _ in 0..11 {
+                    let now = Instant::now();
+                    let result = Store::list_plan(&conn, &q, &[], plan).unwrap();
+                    samples.push(now.elapsed().as_micros());
+                    assert_eq!(ids(&result), ids(&baseline));
+                }
+                samples.sort_unstable();
+                println!("{name},{term},{},{}", samples[5], samples[10]);
+            }
+        }
+        let mut cold = Vec::new();
+        for _ in 0..11 {
+            let now = Instant::now();
+            assert_eq!(Store::compute_stats(&s.conn()).unwrap().total, n as i64);
+            cold.push(now.elapsed().as_micros());
+        }
+        cold.sort_unstable();
+        println!("uncached,all,{},{}", cold[5], cold[10]);
+        let _ = s.stats().unwrap();
+        let mut samples = Vec::new();
+        for _ in 0..11 {
+            let now = Instant::now();
+            assert_eq!(s.stats().unwrap().total, n as i64);
+            samples.push(now.elapsed().as_micros());
+        }
+        samples.sort_unstable();
+        println!("stats,all,{},{}", samples[5], samples[10]);
     }
 
     #[test]
@@ -2356,6 +2512,80 @@ mod tests {
             store.get("s").unwrap().unwrap().summary.expires_at,
             Some(now + 60_000)
         );
+    }
+
+    #[test]
+    fn property_cached_counts_follow_both_database_handles_and_deadlines() {
+        let path = std::env::temp_dir().join(format!("ct-stats-{}.db", ulid::Ulid::generate()));
+        {
+            let a = Store::init(Connection::open(&path).unwrap()).unwrap();
+            let b = Store::init(Connection::open(&path).unwrap()).unwrap();
+            for i in 0..32 {
+                let writer = if i % 3 == 0 { &a } else { &b };
+                let id = format!("item-{i}");
+                writer.upsert(text_clip(&id, &id, i)).unwrap();
+                writer.set_pinned(&id, i % 2 == 0).unwrap();
+                if i >= 7 {
+                    writer.delete(&format!("item-{}", i - 7)).unwrap();
+                }
+                for reader in [&a, &b] {
+                    let actual = reader.stats().unwrap();
+                    let independent = Store::compute_stats(&reader.conn()).unwrap();
+                    assert_eq!(
+                        serde_json::to_value(&actual).unwrap(),
+                        serde_json::to_value(&independent).unwrap()
+                    );
+                    assert_eq!(reader.stats().unwrap().total, actual.total);
+                }
+            }
+            let mut clip = text_clip("secret", "secret", 1);
+            clip.masked = true;
+            clip.expires_at = Some(crate::now_millis() + 200);
+            a.upsert(clip).unwrap();
+            let _ = a.stats().unwrap();
+            std::thread::sleep(Duration::from_millis(220));
+            assert_eq!(a.stats().unwrap().total, 7);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn property_search_plans_match_at_page_and_filter_boundaries() {
+        let s = Store::open_in_memory().unwrap();
+        for i in 0..367 {
+            let id = format!("entry-{i:03}");
+            let mut row = text_clip(
+                &id,
+                &format!("{} {i} 漢字例", if i % 7 == 0 { "rare" } else { "common" }),
+                i / 5,
+            );
+            row.masked = i % 11 == 0;
+            s.upsert(row).unwrap();
+        }
+        let conn = s.conn();
+        for term in [
+            "common",
+            "rare",
+            "漢字例",
+            "absent",
+            "mm",
+            "notepad",
+            "COMMON",
+        ] {
+            for limit in [0, 1, 5, 12, 50, 100] {
+                let q = ListQuery {
+                    search: Some(term.into()),
+                    limit: Some(limit),
+                    ..Default::default()
+                };
+                let reference = Store::list_plan(&conn, &q, &[], SearchPlan::Scan).unwrap();
+                for plan in [SearchPlan::Adaptive, SearchPlan::Indexed] {
+                    let actual = Store::list_plan(&conn, &q, &[], plan).unwrap();
+                    assert_eq!(ids(&actual), ids(&reference), "{term} {limit}");
+                    assert!(actual.iter().all(|item| !item.masked));
+                }
+            }
+        }
     }
 
     #[test]
